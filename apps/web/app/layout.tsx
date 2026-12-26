@@ -1,0 +1,3 @@
+import type { ReactNode } from 'react';
+export const metadata = { title: 'MKConnect', description: 'Integration platform and MCP gateway' };
+export default function RootLayout({ children }: { children: ReactNode }) { return <html lang="en"><body>{children}</body></html>; }
