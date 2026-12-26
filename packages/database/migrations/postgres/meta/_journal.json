@@ -1,0 +1,13 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798299558218,
+      "tag": "0000_polite_plazm",
+      "breakpoints": true
+    }
+  ]
+}
