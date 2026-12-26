@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 const id = () => text('id').primaryKey().$defaultFn(() => crypto.randomUUID());
@@ -9,7 +10,7 @@ export const users = sqliteTable('users', {
   id: id(), email: text('email').notNull(), name: text('name'), passwordHash: text('password_hash'),
   role: text('role').notNull().default('member'), status: text('status').notNull().default('active'),
   createdAt: createdAt(), updatedAt: updatedAt(),
-}, (t) => [uniqueIndex('users_email_uq').on(t.email)]);
+}, (t) => [uniqueIndex('users_email_uq').on(sql`lower(${t.email})`)]);
 
 export const sessions = sqliteTable('sessions', {
   id: id(), userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
