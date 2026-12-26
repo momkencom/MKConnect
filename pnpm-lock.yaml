@@ -29,15 +29,27 @@ importers:
 
   apps/api:
     dependencies:
+      '@hono/node-server':
+        specifier: ^1.19.6
+        version: 1.19.20(hono@4.13.28)
+      '@mkconnect/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
       '@mkconnect/database':
         specifier: workspace:*
         version: link:../../packages/database
       '@mkconnect/schemas':
         specifier: workspace:*
         version: link:../../packages/schemas
+      drizzle-orm:
+        specifier: ^0.44.7
+        version: 0.44.7(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)(postgres@3.4.12)
       hono:
         specifier: ^4.10.6
         version: 4.13.28
+      zod:
+        specifier: ^4.1.12
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: ^22.19.0
@@ -48,6 +60,9 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+      vitest:
+        specifier: ^4.0.8
+        version: 4.1.12(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(esbuild@0.28.2)(tsx@4.23.16))
 
   apps/mcp-gateway:
     dependencies:
@@ -139,6 +154,9 @@ importers:
       drizzle-orm:
         specifier: ^0.44.7
         version: 0.44.7(@types/better-sqlite3@7.6.13)(better-sqlite3@12.11.1)(postgres@3.4.12)
+      postgres:
+        specifier: ^3.4.7
+        version: 3.4.12
     devDependencies:
       '@types/better-sqlite3':
         specifier: ^7.6.13
@@ -152,9 +170,6 @@ importers:
       drizzle-kit:
         specifier: ^0.31.6
         version: 0.31.11
-      postgres:
-        specifier: ^3.4.7
-        version: 3.4.12
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -676,6 +691,12 @@ packages:
   '@eslint/plugin-kit@0.7.3':
     resolution: {integrity: sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
+
+  '@hono/node-server@1.19.20':
+    resolution: {integrity: sha512-b9Pd/OQ0/jmr0G1ai8plJ2DIYopm+7sKq6c5SVw7prr70dTObLso9lPIstkZuz3FXT4U4bD82bYY6/pwfIUsng==}
+    engines: {node: '>=18.14.1'}
+    peerDependencies:
+      hono: ^4
 
   '@hono/node-server@2.2.0':
     resolution: {integrity: sha512-eRiJ2DMgLE5RPSUmU/MApJpXf5TqK3RnGdqXldPExzX/90FdXN4o92r4TDSXowMSEJ6HSNJB6XfBiuiGsqdP4g==}
@@ -2630,6 +2651,10 @@ snapshots:
     dependencies:
       '@eslint/core': 1.2.1
       levn: 0.4.1
+
+  '@hono/node-server@1.19.20(hono@4.13.28)':
+    dependencies:
+      hono: 4.13.28
 
   '@hono/node-server@2.2.0(hono@4.13.28)':
     dependencies:

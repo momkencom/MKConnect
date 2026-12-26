@@ -1,0 +1,124 @@
+import { randomBytes } from 'node:crypto';
+import { Hono } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { ZodError } from 'zod';
+import { digestToken, hashPassword, verifyPassword } from '@mkconnect/auth';
+import { emailSchema } from '@mkconnect/schemas';
+import type { AuthRepository } from './auth-repository';
+
+const SESSION_COOKIE = 'mkconnect_session';
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
+const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
+
+type RegisterInput = { email: string; password: string; name?: string };
+type LoginInput = { email: string; password: string };
+
+function parseRegister(value: unknown): RegisterInput {
+  if (!value || typeof value !== 'object') throw new Error('Invalid request body');
+  const body = value as Record<string, unknown>;
+  const email = emailSchema.parse(body.email).toLowerCase();
+  if (typeof body.password !== 'string' || body.password.length < 12 || body.password.length > 1024) {
+    throw new Error('Password must be between 12 and 1024 characters');
+  }
+  if (body.name !== undefined && (typeof body.name !== 'string' || body.name.trim().length > 120)) {
+    throw new Error('Name must be 120 characters or fewer');
+  }
+  return { email, password: body.password, name: typeof body.name === 'string' ? body.name.trim() : undefined };
+}
+
+function parseLogin(value: unknown): LoginInput {
+  if (!value || typeof value !== 'object') throw new Error('Invalid request body');
+  const body = value as Record<string, unknown>;
+  const email = emailSchema.parse(body.email).toLowerCase();
+  if (typeof body.password !== 'string' || body.password.length > 1024) throw new Error('Invalid credentials');
+  return { email, password: body.password };
+}
+
+function issueSessionToken(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+export function createApp(repository: AuthRepository) {
+  const app = new Hono();
+
+  app.get('/health', (c) => c.json({ status: 'ok', service: 'api' }));
+
+  app.post('/auth/register', async (c) => {
+    try {
+      const input = parseRegister(await c.req.json());
+      if (await repository.findUserByEmail(input.email)) {
+        return c.json({ error: 'An account with this email already exists' }, 409);
+      }
+      const passwordHash = await hashPassword(input.password);
+      const user = await repository.createUser({ email: input.email, name: input.name, passwordHash });
+      const token = issueSessionToken();
+      const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+      await repository.createSession({
+        userId: user.id,
+        tokenHash: digestToken(token).hash,
+        expiresAt,
+        ipAddress: c.req.header('x-forwarded-for')?.split(',')[0]?.trim(),
+        userAgent: c.req.header('user-agent'),
+      });
+      setCookie(c, SESSION_COOKIE, token, {
+        httpOnly: true, secure: process.env.NODE_ENV === 'production',
+        sameSite: 'Strict', path: '/', maxAge: SESSION_TTL_SECONDS,
+      });
+      return c.json({ user: { id: user.id, email: user.email, name: user.name } }, 201);
+    } catch (error) {
+      if (error instanceof ZodError) return c.json({ error: 'Invalid email address' }, 400);
+      if (error instanceof Error && /Password|Name|Invalid request/.test(error.message)) {
+        return c.json({ error: error.message }, 400);
+      }
+      throw error;
+    }
+  });
+
+  app.post('/auth/login', async (c) => {
+    let input: LoginInput;
+    try {
+      input = parseLogin(await c.req.json());
+    } catch {
+      return c.json({ error: 'Invalid credentials' }, 400);
+    }
+    const user = await repository.findUserByEmail(input.email);
+    if (!user || user.status !== 'active' || !user.passwordHash ||
+      !(await verifyPassword(input.password, user.passwordHash))) {
+      return c.json({ error: 'Invalid email or password' }, 401);
+    }
+    const token = issueSessionToken();
+    await repository.createSession({
+      userId: user.id,
+      tokenHash: digestToken(token).hash,
+      expiresAt: new Date(Date.now() + SESSION_TTL_MS),
+      ipAddress: c.req.header('x-forwarded-for')?.split(',')[0]?.trim(),
+      userAgent: c.req.header('user-agent'),
+    });
+    setCookie(c, SESSION_COOKIE, token, {
+      httpOnly: true, secure: process.env.NODE_ENV === 'production',
+      sameSite: 'Strict', path: '/', maxAge: SESSION_TTL_SECONDS,
+    });
+    return c.json({ user: { id: user.id, email: user.email, name: user.name } });
+  });
+
+  app.get('/auth/me', async (c) => {
+    const token = getCookie(c, SESSION_COOKIE);
+    if (!token) return c.json({ error: 'Unauthenticated' }, 401);
+    const { hash } = digestToken(token);
+    const result = await repository.findSession(hash, new Date());
+    if (!result) {
+      deleteCookie(c, SESSION_COOKIE, { path: '/' });
+      return c.json({ error: 'Unauthenticated' }, 401);
+    }
+    return c.json({ user: { id: result.user.id, email: result.user.email, name: result.user.name } });
+  });
+
+  app.post('/auth/logout', async (c) => {
+    const token = getCookie(c, SESSION_COOKIE);
+    if (token) await repository.revokeSession(digestToken(token).hash);
+    deleteCookie(c, SESSION_COOKIE, { path: '/' });
+    return c.json({ status: 'ok' });
+  });
+
+  return app;
+}
