@@ -7,9 +7,13 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
     "@mkconnect/schemas": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "^4.0.8"
   }
 }
