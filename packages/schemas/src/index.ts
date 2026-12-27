@@ -21,8 +21,10 @@ export const createMcpServerSchema = z.object({
     }
   }
 });
-export const createToolSchema = z.object({ name: z.string().min(1).max(128), description: z.string().max(2000).optional(), inputSchema: z.record(z.string(), z.unknown()).default({}) });
+export const createToolSchema = z.object({ name: z.string().trim().min(1).max(128), description: z.string().max(2000).optional(), inputSchema: z.record(z.string(), z.unknown()).default({}) });
+export const createToolSchemaVersionSchema = z.object({ schema: z.record(z.string(), z.unknown()) });
 export type CreateApiKeyInput = z.infer<typeof createApiKeySchema>;
 export type CreateGatewayInput = z.infer<typeof createGatewaySchema>;
 export type CreateMcpServerInput = z.infer<typeof createMcpServerSchema>;
 export type CreateToolInput = z.infer<typeof createToolSchema>;
+export type CreateToolSchemaVersionInput = z.infer<typeof createToolSchemaVersionSchema>;

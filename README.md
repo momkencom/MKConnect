@@ -53,7 +53,7 @@ Use a browser session cookie to manage keys:
 - `POST /api-keys` — returns the raw `mk_live_...` token once
 - `DELETE /api-keys/:id`
 
-Only the digest and public prefix are stored. Scope examples include `gateways:read`, `gateways:write`, `servers:read`, `servers:write`, `tools:read`, `tools:write`, `mcp:connect`, and `*` (wildcard; grant only to trusted automation).
+Only the digest and public prefix are stored. Scope examples include `gateways:read`, `gateways:write`, `servers:read`, `servers:write`, `tools:read`, `tools:write`, `mcp:connect`, `audit:read`, and `*` (wildcard; grant only to trusted automation).
 
 ### Gateway and catalog management
 
@@ -65,8 +65,10 @@ Use `Authorization: Bearer <api-key>`:
 - `DELETE /v1/gateways/:gatewayId/servers/:id` (`servers:write`)
 - `GET|POST /v1/gateways/:gatewayId/servers/:serverId/tools` (`tools:read` / `tools:write`)
 - `DELETE /v1/gateways/:gatewayId/servers/:serverId/tools/:toolId` (`tools:write`)
+- `GET|POST /v1/gateways/:gatewayId/servers/:serverId/tools/:toolId/schemas` (`tools:read` / `tools:write`) — list versions and activate a new schema version
+- `GET /v1/audit-logs?limit=50` (`audit:read`, limit 1–100) — read the caller’s audit feed
 
-All gateway, server, and tool operations enforce owner scoping. Mutations write audit events. MCP server endpoints are stored as metadata; the API does not fetch or probe supplied endpoints.
+All gateway, server, and tool operations enforce owner scoping. Tool creation stores schema version 1; schema updates atomically deactivate the previous version, insert the next version, and update the active tool schema. Mutations write audit events. MCP server endpoints are stored as metadata; the API does not fetch or probe supplied endpoints.
 
 ## MCP gateway status
 

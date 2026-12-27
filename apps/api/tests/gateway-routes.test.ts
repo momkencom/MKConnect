@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { digestToken, generateApiKey } from '@mkconnect/auth';
 import { createApp } from '../src/app';
-import type { AuthRepository, AuthUser, GatewayRecord, McpServerRecord, ToolRecord } from '../src/auth-repository';
+import type { AuthRepository, AuthUser, GatewayRecord, McpServerRecord, ToolRecord, ToolSchemaRecord } from '../src/auth-repository';
 
 const user: AuthUser = { id: 'user-1', email: 'owner@example.com', name: 'Owner', passwordHash: null, status: 'active' };
 
@@ -10,6 +10,7 @@ function setup(scopes: string[]) {
   const gateways: GatewayRecord[] = [];
   const servers: McpServerRecord[] = [];
   const registeredTools: ToolRecord[] = [];
+  const schemaVersions: ToolSchemaRecord[] = [];
   const repository = {
     findApiKey: async (hash: string) => hash === digestToken(generated.token).hash ? { user, scopes } : undefined,
     listGateways: async (userId: string) => gateways.filter((gateway) => gateway.ownerUserId === userId),
@@ -46,6 +47,7 @@ function setup(scopes: string[]) {
       if (!gateways.some((gateway) => gateway.id === input.gatewayId && gateway.ownerUserId === input.userId) || !servers.some((server) => server.id === input.serverId && server.gatewayId === input.gatewayId)) return undefined;
       const tool: ToolRecord = { id: '00000000-0000-4000-8000-000000000003', mcpServerId: input.serverId, name: input.name, description: input.description ?? null, inputSchema: input.inputSchema, enabled: true, createdAt: new Date(), updatedAt: new Date() };
       registeredTools.push(tool);
+      schemaVersions.push({ id: '00000000-0000-4000-8000-000000000004', toolId: tool.id, version: 1, schema: input.inputSchema, isActive: true, createdAt: new Date() });
       return tool;
     },
     deleteTool: async (userId: string, gatewayId: string, serverId: string, toolId: string) => {
@@ -55,11 +57,36 @@ function setup(scopes: string[]) {
       registeredTools.splice(index, 1);
       return true;
     },
+    listAuditLogs: async (_userId: string, limit: number) => [{ id: 'audit-1', action: 'gateway.created', resourceType: 'gateway', resourceId: 'gateway-1', metadata: {}, createdAt: new Date() }].slice(0, limit),
+    listToolSchemas: async (userId: string, gatewayId: string, serverId: string, toolId: string) => {
+      if (!gateways.some((gateway) => gateway.id === gatewayId && gateway.ownerUserId === userId) || !servers.some((server) => server.id === serverId && server.gatewayId === gatewayId) || !registeredTools.some((tool) => tool.id === toolId && tool.mcpServerId === serverId)) return undefined;
+      return schemaVersions.filter((version) => version.toolId === toolId).sort((a, b) => b.version - a.version);
+    },
+    createToolSchemaVersion: async (input: { userId: string; gatewayId: string; serverId: string; toolId: string; schema: Record<string, unknown> }) => {
+      if (!gateways.some((gateway) => gateway.id === input.gatewayId && gateway.ownerUserId === input.userId) || !servers.some((server) => server.id === input.serverId && server.gatewayId === input.gatewayId)) return undefined;
+      const tool = registeredTools.find((item) => item.id === input.toolId && item.mcpServerId === input.serverId);
+      if (!tool) return undefined;
+      for (const version of schemaVersions.filter((item) => item.toolId === input.toolId)) version.isActive = false;
+      const version: ToolSchemaRecord = { id: `schema-${schemaVersions.length + 1}`, toolId: input.toolId, version: Math.max(0, ...schemaVersions.filter((item) => item.toolId === input.toolId).map((item) => item.version)) + 1, schema: input.schema, isActive: true, createdAt: new Date() };
+      schemaVersions.push(version);
+      tool.inputSchema = input.schema;
+      return version;
+    },
   } as unknown as AuthRepository;
   return { app: createApp(repository), token: generated.token };
 }
 
 describe('gateway management API', () => {
+
+  it('returns only the authenticated owner’s audit feed when audit scope is granted', async () => {
+    const { app, token } = setup(['audit:read']);
+    const response = await app.request('/v1/audit-logs?limit=10', { headers: { authorization: `Bearer ${token}` } });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ events: [{ action: 'gateway.created', resourceType: 'gateway' }] });
+    const invalidLimit = await app.request('/v1/audit-logs?limit=101', { headers: { authorization: `Bearer ${token}` } });
+    expect(invalidLimit.status).toBe(400);
+  });
+
   it('requires a bearer API key and the matching write scope', async () => {
     const { app, token } = setup(['gateways:read']);
     const denied = await app.request('/v1/gateways', { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Primary', slug: 'primary' }) });
@@ -84,5 +111,11 @@ describe('gateway management API', () => {
     expect(tool.status).toBe(201);
     const toolList = await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}/tools`, { headers });
     await expect(toolList.json()).resolves.toMatchObject({ tools: [{ name: 'search_contacts', enabled: true }] });
+    const { tool: createdTool } = await tool.json() as { tool: ToolRecord };
+    const version = await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}/tools/${createdTool.id}/schemas`, { method: 'POST', headers, body: JSON.stringify({ schema: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'integer' } } } }) });
+    expect(version.status).toBe(201);
+    await expect(version.json()).resolves.toMatchObject({ version: { version: 2, isActive: true } });
+    const versions = await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}/tools/${createdTool.id}/schemas`, { headers });
+    await expect(versions.json()).resolves.toMatchObject({ versions: [{ version: 2, isActive: true }, { version: 1, isActive: false }] });
   });
 });

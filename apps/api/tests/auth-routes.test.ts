@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app';
-import type { AuthApiKey, AuthRepository, AuthSession, AuthUser, GatewayRecord, McpServerRecord, ToolRecord } from '../src/auth-repository';
+import type { AuthApiKey, AuthRepository, AuthSession, AuthUser, GatewayRecord, McpServerRecord, ToolRecord, ToolSchemaRecord } from '../src/auth-repository';
 
 function createMemoryRepository(): AuthRepository {
   const users = new Map<string, AuthUser>();
@@ -38,6 +38,9 @@ function createMemoryRepository(): AuthRepository {
     async listTools(): Promise<ToolRecord[] | undefined> { return undefined; },
     async createTool(): Promise<ToolRecord | undefined> { return undefined; },
     async deleteTool() { return false; },
+    async listToolSchemas(): Promise<ToolSchemaRecord[] | undefined> { return undefined; },
+    async createToolSchemaVersion(): Promise<ToolSchemaRecord | undefined> { return undefined; },
+    async listAuditLogs() { return []; },
   };
 }
 

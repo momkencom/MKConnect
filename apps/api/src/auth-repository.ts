@@ -1,6 +1,6 @@
-import { and, eq, gt, ilike, isNull } from 'drizzle-orm';
+import { and, desc, eq, gt, ilike, isNull, max } from 'drizzle-orm';
 import type { PostgresDatabase } from '@mkconnect/database';
-import { apiKeys, auditLogs, gateways, mcpServers, sessions, tools, users } from '@mkconnect/database/postgres';
+import { apiKeys, auditLogs, gateways, mcpServers, sessions, toolSchemas, tools, users } from '@mkconnect/database/postgres';
 
 export type AuthUser = { id: string; email: string; name: string | null; passwordHash: string | null; status: string };
 export type AuthSession = { id: string; userId: string; tokenHash: string; expiresAt: Date };
@@ -8,6 +8,7 @@ export type AuthApiKey = { id: string; name: string; keyPrefix: string; scopes: 
 export type GatewayRecord = { id: string; ownerUserId: string | null; name: string; slug: string; status: string; config: Record<string, unknown>; createdAt: Date; updatedAt: Date };
 export type McpServerRecord = { id: string; gatewayId: string; name: string; slug: string; endpointUrl: string | null; transport: string; status: string; createdAt: Date; updatedAt: Date };
 export type ToolRecord = { id: string; mcpServerId: string; name: string; description: string | null; inputSchema: Record<string, unknown>; enabled: boolean; createdAt: Date; updatedAt: Date };
+export type ToolSchemaRecord = { id: string; toolId: string; version: number; schema: Record<string, unknown>; isActive: boolean; createdAt: Date };
 
 export interface AuthRepository {
   findUserByEmail(email: string): Promise<AuthUser | undefined>;
@@ -28,6 +29,9 @@ export interface AuthRepository {
   listTools(userId: string, gatewayId: string, serverId: string): Promise<ToolRecord[] | undefined>;
   createTool(input: { userId: string; gatewayId: string; serverId: string; name: string; description?: string; inputSchema: Record<string, unknown> }): Promise<ToolRecord | undefined>;
   deleteTool(userId: string, gatewayId: string, serverId: string, toolId: string): Promise<boolean>;
+  listToolSchemas(userId: string, gatewayId: string, serverId: string, toolId: string): Promise<ToolSchemaRecord[] | undefined>;
+  createToolSchemaVersion(input: { userId: string; gatewayId: string; serverId: string; toolId: string; schema: Record<string, unknown> }): Promise<ToolSchemaRecord | undefined>;
+  listAuditLogs(userId: string, limit: number): Promise<Array<{ id: string; action: string; resourceType: string; resourceId: string | null; metadata: Record<string, unknown>; createdAt: Date }>>;
 }
 
 export function createDrizzleAuthRepository(db: PostgresDatabase): AuthRepository {
@@ -109,7 +113,11 @@ export function createDrizzleAuthRepository(db: PostgresDatabase): AuthRepositor
     async createTool(input) {
       const [owned] = await db.select({ id: mcpServers.id }).from(mcpServers).innerJoin(gateways, eq(mcpServers.gatewayId, gateways.id)).where(and(eq(gateways.ownerUserId, input.userId), eq(gateways.id, input.gatewayId), eq(mcpServers.id, input.serverId))).limit(1);
       if (!owned) return undefined;
-      const [tool] = await db.insert(tools).values({ mcpServerId: input.serverId, name: input.name, description: input.description, inputSchema: input.inputSchema }).returning();
+      const tool = await db.transaction(async (tx) => {
+        const [created] = await tx.insert(tools).values({ mcpServerId: input.serverId, name: input.name, description: input.description, inputSchema: input.inputSchema }).returning();
+        await tx.insert(toolSchemas).values({ toolId: created.id, version: 1, schema: input.inputSchema, isActive: true });
+        return created;
+      });
       await audit(input.userId, 'tool.created', 'tool', tool.id);
       return tool;
     },
@@ -119,6 +127,28 @@ export function createDrizzleAuthRepository(db: PostgresDatabase): AuthRepositor
       const rows = await db.delete(tools).where(and(eq(tools.id, toolId), eq(tools.mcpServerId, serverId))).returning({ id: tools.id });
       if (rows[0]) await audit(userId, 'tool.deleted', 'tool', toolId);
       return rows.length > 0;
+    },
+    async listToolSchemas(userId, gatewayId, serverId, toolId) {
+      const [owned] = await db.select({ id: tools.id }).from(tools).innerJoin(mcpServers, eq(tools.mcpServerId, mcpServers.id)).innerJoin(gateways, eq(mcpServers.gatewayId, gateways.id)).where(and(eq(gateways.ownerUserId, userId), eq(gateways.id, gatewayId), eq(mcpServers.id, serverId), eq(tools.id, toolId))).limit(1);
+      if (!owned) return undefined;
+      return db.select().from(toolSchemas).where(eq(toolSchemas.toolId, toolId)).orderBy(desc(toolSchemas.version));
+    },
+    async createToolSchemaVersion(input) {
+      const created = await db.transaction(async (tx) => {
+        const [owned] = await tx.select({ id: tools.id }).from(tools).innerJoin(mcpServers, eq(tools.mcpServerId, mcpServers.id)).innerJoin(gateways, eq(mcpServers.gatewayId, gateways.id)).where(and(eq(gateways.ownerUserId, input.userId), eq(gateways.id, input.gatewayId), eq(mcpServers.id, input.serverId), eq(tools.id, input.toolId))).limit(1);
+        if (!owned) return undefined;
+        const [current] = await tx.select({ version: max(toolSchemas.version) }).from(toolSchemas).where(eq(toolSchemas.toolId, input.toolId));
+        const nextVersion = (current?.version ?? 0) + 1;
+        await tx.update(toolSchemas).set({ isActive: false }).where(eq(toolSchemas.toolId, input.toolId));
+        const [schemaVersion] = await tx.insert(toolSchemas).values({ toolId: input.toolId, version: nextVersion, schema: input.schema, isActive: true }).returning();
+        await tx.update(tools).set({ inputSchema: input.schema, updatedAt: new Date() }).where(eq(tools.id, input.toolId));
+        return schemaVersion;
+      });
+      if (created) await audit(input.userId, 'tool.schema_version.created', 'tool', input.toolId);
+      return created;
+    },
+    async listAuditLogs(userId, limit) {
+      return db.select({ id: auditLogs.id, action: auditLogs.action, resourceType: auditLogs.resourceType, resourceId: auditLogs.resourceId, metadata: auditLogs.metadata, createdAt: auditLogs.createdAt }).from(auditLogs).where(eq(auditLogs.actorUserId, userId)).orderBy(desc(auditLogs.createdAt)).limit(limit);
     },
   };
 }

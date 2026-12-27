@@ -5,7 +5,7 @@ import { secureHeaders } from 'hono/secure-headers';
 import { cors } from 'hono/cors';
 import { ZodError } from 'zod';
 import { digestToken, generateApiKey, hashPassword, verifyPassword } from '@mkconnect/auth';
-import { createApiKeySchema, createGatewaySchema, createMcpServerSchema, createToolSchema, emailSchema, idSchema } from '@mkconnect/schemas';
+import { createApiKeySchema, createGatewaySchema, createMcpServerSchema, createToolSchema, createToolSchemaVersionSchema, emailSchema, idSchema } from '@mkconnect/schemas';
 import type { AuthRepository } from './auth-repository';
 
 const SESSION_COOKIE = 'mkconnect_session';
@@ -228,6 +228,15 @@ export function createApp(repository: AuthRepository) {
     return c.json({ status: 'ok' });
   });
 
+  app.get('/v1/audit-logs', async (c) => {
+    const principal = await getBearerPrincipal(c);
+    if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
+    if (!hasScope(principal.scopes, 'audit:read')) return c.json({ error: 'Insufficient scope' }, 403);
+    const requestedLimit = Number(c.req.query('limit') ?? 50);
+    if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 100) return c.json({ error: 'Limit must be between 1 and 100' }, 400);
+    return c.json({ events: await repository.listAuditLogs(principal.user.id, requestedLimit) });
+  });
+
   app.get('/v1/gateways/:gatewayId/servers', async (c) => {
     const principal = await getBearerPrincipal(c);
     if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
@@ -305,6 +314,33 @@ export function createApp(repository: AuthRepository) {
     const toolId = idSchema.safeParse(c.req.param('toolId'));
     if (!gatewayId.success || !serverId.success || !toolId.success || !(await repository.deleteTool(principal.user.id, gatewayId.data, serverId.data, toolId.data))) return c.json({ error: 'Tool not found' }, 404);
     return c.json({ status: 'ok' });
+  });
+
+  app.get('/v1/gateways/:gatewayId/servers/:serverId/tools/:toolId/schemas', async (c) => {
+    const principal = await getBearerPrincipal(c);
+    if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
+    if (!hasScope(principal.scopes, 'tools:read')) return c.json({ error: 'Insufficient scope' }, 403);
+    const gatewayId = idSchema.safeParse(c.req.param('gatewayId'));
+    const serverId = idSchema.safeParse(c.req.param('serverId'));
+    const toolId = idSchema.safeParse(c.req.param('toolId'));
+    if (!gatewayId.success || !serverId.success || !toolId.success) return c.json({ error: 'Tool not found' }, 404);
+    const versions = await repository.listToolSchemas(principal.user.id, gatewayId.data, serverId.data, toolId.data);
+    if (!versions) return c.json({ error: 'Tool not found' }, 404);
+    return c.json({ versions });
+  });
+
+  app.post('/v1/gateways/:gatewayId/servers/:serverId/tools/:toolId/schemas', async (c) => {
+    const principal = await getBearerPrincipal(c);
+    if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
+    if (!hasScope(principal.scopes, 'tools:write')) return c.json({ error: 'Insufficient scope' }, 403);
+    const gatewayId = idSchema.safeParse(c.req.param('gatewayId'));
+    const serverId = idSchema.safeParse(c.req.param('serverId'));
+    const toolId = idSchema.safeParse(c.req.param('toolId'));
+    const input = createToolSchemaVersionSchema.safeParse(await c.req.json().catch(() => null));
+    if (!gatewayId.success || !serverId.success || !toolId.success || !input.success) return c.json({ error: 'Invalid tool schema version' }, 400);
+    const version = await repository.createToolSchemaVersion({ userId: principal.user.id, gatewayId: gatewayId.data, serverId: serverId.data, toolId: toolId.data, schema: input.data.schema });
+    if (!version) return c.json({ error: 'Tool not found' }, 404);
+    return c.json({ version }, 201);
   });
 
   return app;
