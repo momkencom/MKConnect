@@ -28,6 +28,7 @@ export function RegistryPanel({ token, gateways }: { token: string; gateways: Ga
   const [serverName, setServerName] = useState('CRM MCP');
   const [serverSlug, setServerSlug] = useState('crm');
   const [endpoint, setEndpoint] = useState('https://mcp.example.com/mcp');
+  const [transport, setTransport] = useState<'streamable-http' | 'sse'>('streamable-http');
   const [toolName, setToolName] = useState('search_contacts');
   const [description, setDescription] = useState('Search contacts');
   const [bearerToken, setBearerToken] = useState('');
@@ -61,7 +62,7 @@ export function RegistryPanel({ token, gateways }: { token: string; gateways: Ga
 
   async function createServer(event: FormEvent) {
     event.preventDefault(); setError(''); setBusy(true);
-    try { await call(`/v1/gateways/${gatewayId}/servers`, token, { method: 'POST', body: JSON.stringify({ name: serverName, slug: serverSlug, endpointUrl: endpoint, transport: 'streamable-http' }) }); await refreshServers(); }
+    try { await call(`/v1/gateways/${gatewayId}/servers`, token, { method: 'POST', body: JSON.stringify({ name: serverName, slug: serverSlug, endpointUrl: endpoint, transport }) }); await refreshServers(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to register server'); }
     finally { setBusy(false); }
   }
@@ -113,7 +114,7 @@ export function RegistryPanel({ token, gateways }: { token: string; gateways: Ga
     {error && <p className="error" role="alert">{error}</p>}
     <div className="registry-selectors"><label>Gateway<select value={gatewayId} onChange={(event) => setGatewayId(event.target.value)}><option value="">Choose a gateway</option>{gateways.map((gateway) => <option key={gateway.id} value={gateway.id}>{gateway.name}</option>)}</select></label><label>Server<select value={serverId} onChange={(event) => setServerId(event.target.value)}><option value="">Choose a server</option>{servers.map((server) => <option key={server.id} value={server.id}>{server.name}</option>)}</select></label></div>
     <div className="registry-columns">
-      <div><h3>Register an MCP server</h3><form className="form" onSubmit={createServer}><label>Name<input value={serverName} onChange={(event) => setServerName(event.target.value)} required /></label><label>Slug<input value={serverSlug} onChange={(event) => setServerSlug(event.target.value)} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" required /></label><label>HTTPS endpoint<input type="url" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} required /></label><button className="button primary" disabled={busy || !token || !gatewayId}>Register server</button></form></div>
+      <div><h3>Register an MCP server</h3><form className="form" onSubmit={createServer}><label>Name<input value={serverName} onChange={(event) => setServerName(event.target.value)} required /></label><label>Slug<input value={serverSlug} onChange={(event) => setServerSlug(event.target.value)} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" required /></label><label>Transport<select value={transport} onChange={(event) => setTransport(event.target.value as 'streamable-http' | 'sse')}><option value="streamable-http">Streamable HTTP</option><option value="sse">Server-Sent Events (legacy)</option></select></label><label>HTTPS endpoint<input type="url" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} required /></label><button className="button primary" disabled={busy || !token || !gatewayId}>Register server</button></form></div>
       <div><h3>Register a tool</h3><form className="form" onSubmit={createTool}><label>Tool name<input value={toolName} onChange={(event) => setToolName(event.target.value)} required /></label><label>Description<input value={description} onChange={(event) => setDescription(event.target.value)} /></label><label>JSON input schema<textarea rows={6} value={schema} onChange={(event) => setSchema(event.target.value)} required /></label><button className="button primary" disabled={busy || !token || !serverId}>Register tool</button></form></div>
     </div>
     <div className="items"><h3>Registered servers</h3>{servers.map((server) => <div className="item" key={server.id}><div><b>{server.name}</b><code>{server.slug} · {server.transport}</code><small>{server.endpointUrl ?? 'No endpoint'}</small></div><div className="item-actions"><span className="tag">{server.status}</span><button className="button danger" disabled={busy} onClick={() => void deleteServer(server)}>Delete</button></div></div>)}{servers.length === 0 && <p className="muted">Register a server under a gateway to catalogue its tools.</p>}</div>

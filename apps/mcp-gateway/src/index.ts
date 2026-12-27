@@ -4,6 +4,7 @@ import { serve } from '@hono/node-server';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { z } from 'zod';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { getAllowedUpstreamUrl } from './upstream-policy';
@@ -58,7 +59,7 @@ app.all('/mcp/:gatewaySlug', async (c) => {
   const serversById = new Map(registeredServers.map((item) => [item.id, item]));
   for (const tool of registeredTools) {
     const upstream = serversById.get(tool.mcpServerId);
-    if (!upstream?.endpointUrl || upstream.transport !== 'streamable-http') continue;
+    if (!upstream?.endpointUrl || !['streamable-http', 'sse'].includes(upstream.transport)) continue;
     // Outbound connections are disabled unless an operator explicitly allowlists the exact HTTPS host.
     const upstreamUrl = getAllowedUpstreamUrl(upstream.endpointUrl, allowedHosts);
     if (!upstreamUrl) continue;
@@ -78,10 +79,10 @@ app.all('/mcp/:gatewaySlug', async (c) => {
       } catch {
         return { isError: true, content: [{ type: 'text', text: `Upstream credentials for ${upstream.name} are unavailable or invalid.` }] };
       }
-      const remoteTransport = new StreamableHTTPClientTransport(upstreamUrl, {
-        redirectPolicy: 'same-origin',
-        requestInit: { ...(authorization ? { headers: { Authorization: authorization } } : {}), redirect: 'error', signal: AbortSignal.timeout(30_000) },
-      });
+      const requestInit: RequestInit = { ...(authorization ? { headers: { Authorization: authorization } } : {}), redirect: 'error', signal: AbortSignal.timeout(30_000) };
+      const remoteTransport = upstream.transport === 'sse'
+        ? new SSEClientTransport(upstreamUrl, { redirectPolicy: 'same-origin', requestInit })
+        : new StreamableHTTPClientTransport(upstreamUrl, { redirectPolicy: 'same-origin', requestInit });
       try {
         await remoteClient.connect(remoteTransport);
         return await remoteClient.callTool({ name: tool.name, arguments: args as Record<string, unknown> }) as CallToolResult;

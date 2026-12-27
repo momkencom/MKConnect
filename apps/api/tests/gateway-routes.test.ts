@@ -29,7 +29,7 @@ function setup(scopes: string[]) {
     listMcpServers: async (userId: string, gatewayId: string) => gateways.some((gateway) => gateway.id === gatewayId && gateway.ownerUserId === userId) ? servers.filter((server) => server.gatewayId === gatewayId).map((server) => ({ ...server, hasCredential: credentialIds.has(server.id) })) : undefined,
     createMcpServer: async (input: { userId: string; gatewayId: string; name: string; slug: string; endpointUrl?: string; transport: string }) => {
       if (!gateways.some((gateway) => gateway.id === input.gatewayId && gateway.ownerUserId === input.userId)) return undefined;
-      const server: McpServerRecord = { id: '00000000-0000-4000-8000-000000000002', gatewayId: input.gatewayId, name: input.name, slug: input.slug, endpointUrl: input.endpointUrl ?? null, transport: input.transport, status: 'active', createdAt: new Date(), updatedAt: new Date() };
+      const server: McpServerRecord = { id: `00000000-0000-4000-8000-${String(servers.length + 2).padStart(12, '0')}`, gatewayId: input.gatewayId, name: input.name, slug: input.slug, endpointUrl: input.endpointUrl ?? null, transport: input.transport, status: 'active', createdAt: new Date(), updatedAt: new Date() };
       servers.push(server);
       return server;
     },
@@ -115,6 +115,12 @@ describe('gateway management API', () => {
     expect(server.status).toBe(201);
     const listing = await app.request(`/v1/gateways/${gateway.id}/servers`, { headers });
     await expect(listing.json()).resolves.toMatchObject({ servers: [{ slug: 'crm', transport: 'streamable-http' }] });
+    const legacySseServer = await app.request(`/v1/gateways/${gateway.id}/servers`, { method: 'POST', headers, body: JSON.stringify({ name: 'Legacy SSE', slug: 'legacy-sse', endpointUrl: 'https://sse.example.com/sse', transport: 'sse' }) });
+    expect(legacySseServer.status).toBe(201);
+    const unsupportedStdio = await app.request(`/v1/gateways/${gateway.id}/servers`, { method: 'POST', headers, body: JSON.stringify({ name: 'Local process', slug: 'local-process', transport: 'stdio' }) });
+    expect(unsupportedStdio.status).toBe(400);
+    const preflight = await app.request(`/v1/gateways/${gateway.id}/servers/${'00000000-0000-4000-8000-000000000002'}/credentials`, { method: 'OPTIONS', headers: { origin: 'http://localhost:3000', 'access-control-request-method': 'PUT' } });
+    expect(preflight.headers.get('access-control-allow-methods')).toContain('PUT');
     const { server: registeredServer } = await server.json() as { server: McpServerRecord };
     const previousKey = process.env.MCP_CREDENTIALS_ENCRYPTION_KEY;
     process.env.MCP_CREDENTIALS_ENCRYPTION_KEY = Buffer.alloc(32, 3).toString('base64url');
@@ -122,10 +128,12 @@ describe('gateway management API', () => {
       const credential = await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}/credentials`, { method: 'PUT', headers, body: JSON.stringify({ type: 'bearer', token: 'example-bearer-value' }) });
       expect(credential.status).toBe(200);
       await expect(credential.json()).resolves.toMatchObject({ hasCredential: true });
-      await expect((await app.request(`/v1/gateways/${gateway.id}/servers`, { headers })).json()).resolves.toMatchObject({ servers: [{ hasCredential: true }] });
+      const listedWithCredential = await (await app.request(`/v1/gateways/${gateway.id}/servers`, { headers })).json() as { servers: McpServerRecord[] };
+      expect(listedWithCredential.servers.find((item) => item.id === registeredServer.id)).toMatchObject({ hasCredential: true });
       const removed = await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}/credentials`, { method: 'DELETE', headers });
       expect(removed.status).toBe(200);
-      await expect((await app.request(`/v1/gateways/${gateway.id}/servers`, { headers })).json()).resolves.toMatchObject({ servers: [{ hasCredential: false }] });
+      const listedWithoutCredential = await (await app.request(`/v1/gateways/${gateway.id}/servers`, { headers })).json() as { servers: McpServerRecord[] };
+      expect(listedWithoutCredential.servers.find((item) => item.id === registeredServer.id)).toMatchObject({ hasCredential: false });
     } finally {
       if (previousKey === undefined) delete process.env.MCP_CREDENTIALS_ENCRYPTION_KEY;
       else process.env.MCP_CREDENTIALS_ENCRYPTION_KEY = previousKey;
@@ -148,6 +156,9 @@ describe('gateway management API', () => {
 
     const deleteServer = await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}`, { method: 'DELETE', headers });
     expect(deleteServer.status).toBe(200);
+    const { server: legacyServer } = await legacySseServer.json() as { server: McpServerRecord };
+    const deleteLegacyServer = await app.request(`/v1/gateways/${gateway.id}/servers/${legacyServer.id}`, { method: 'DELETE', headers });
+    expect(deleteLegacyServer.status).toBe(200);
     await expect((await app.request(`/v1/gateways/${gateway.id}/servers`, { headers })).json()).resolves.toMatchObject({ servers: [] });
 
     const deleteGateway = await app.request(`/v1/gateways/${gateway.id}`, { method: 'DELETE', headers });
