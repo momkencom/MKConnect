@@ -1,18 +1,81 @@
 # MKConnect
 
-A modular, multi-tenant integration platform with REST and MCP interfaces.
+MKConnect is a multi-tenant integration platform with a REST API, an MCP gateway, a Next.js dashboard shell, and a maintenance worker.
 
 ## Workspace
 
-- `apps/web` — Next.js dashboard
-- `apps/api` — HTTP API
-- `apps/mcp-gateway` — MCP server and tool gateway
-- `apps/worker` — asynchronous jobs
-- `packages/database` — Drizzle schemas and migrations for PostgreSQL and SQLite
-- `packages/auth` — shared authentication contracts
-- `packages/schemas` — shared Zod validation schemas
-- `packages/ui` — shared React UI
+- `apps/web` — Next.js dashboard for session sign-in, API-key management, and gateway creation
+- `apps/api` — authentication, API-key, gateway, MCP-server, and tool-catalog REST API
+- `apps/mcp-gateway` — authenticated Streamable HTTP MCP endpoint
+- `apps/worker` — scheduled retention and cleanup tasks
+- `packages/database` — Drizzle schemas, PostgreSQL and SQLite clients, and migrations
+- `packages/auth` — API-key generation, token hashing, and password primitives
+- `packages/schemas` — shared Zod input contracts
+- `packages/ui` — shared React UI primitives
 
-Requires Node.js 22+ and pnpm 10+. Install with `corepack enable && pnpm install`; copy `.env.example` to `.env`; start with `pnpm dev`.
+Requires Node.js 22+ and pnpm 10+.
 
-Generate migrations separately: `pnpm db:generate:pg` and `pnpm db:generate:sqlite`. Apply locally with the matching Drizzle config. Never run local migration commands against production.
+## Local setup
+
+```sh
+corepack enable
+pnpm install
+cp .env.example .env
+```
+
+Create a local PostgreSQL database matching `DATABASE_URL`, then generate/apply the PostgreSQL migration:
+
+```sh
+pnpm db:generate:pg
+pnpm --filter @mkconnect/database db:migrate:pg
+```
+
+Set `WEB_ORIGIN` to the dashboard origin and `NEXT_PUBLIC_API_URL` to the API base URL. The API enables credentialed CORS only for `WEB_ORIGIN`. Start all development services with `pnpm dev`. The API defaults to port `4000`, the MCP gateway to `4100`, and the web app to its Next.js default. The worker requires the same `DATABASE_URL` and runs cleanup immediately on startup, then on `WORKER_CLEANUP_INTERVAL_MS` (minimum 60 seconds).
+
+SQLite is available through `createSqliteDatabase(filename)` from `@mkconnect/database`; generate/apply its migrations separately with `pnpm db:generate:sqlite` and `pnpm --filter @mkconnect/database db:migrate:sqlite`.
+
+## API overview
+
+### Browser session authentication
+
+- `POST /auth/register`
+- `POST /auth/login`
+- `GET /auth/me`
+- `POST /auth/logout`
+
+Sessions are opaque random tokens stored as SHA-256 digests. The browser cookie is HttpOnly, SameSite Strict, and Secure in production.
+
+### API keys
+
+Use a browser session cookie to manage keys:
+
+- `GET /api-keys`
+- `POST /api-keys` — returns the raw `mk_live_...` token once
+- `DELETE /api-keys/:id`
+
+Only the digest and public prefix are stored. Scope examples include `gateways:read`, `gateways:write`, `servers:read`, `servers:write`, `tools:read`, `tools:write`, `mcp:connect`, and `*` (wildcard; grant only to trusted automation).
+
+### Gateway and catalog management
+
+Use `Authorization: Bearer <api-key>`:
+
+- `GET|POST /v1/gateways` (`gateways:read` / `gateways:write`)
+- `DELETE /v1/gateways/:id` (`gateways:write`)
+- `GET|POST /v1/gateways/:gatewayId/servers` (`servers:read` / `servers:write`)
+- `DELETE /v1/gateways/:gatewayId/servers/:id` (`servers:write`)
+- `GET|POST /v1/gateways/:gatewayId/servers/:serverId/tools` (`tools:read` / `tools:write`)
+- `DELETE /v1/gateways/:gatewayId/servers/:serverId/tools/:toolId` (`tools:write`)
+
+All gateway, server, and tool operations enforce owner scoping. Mutations write audit events. MCP server endpoints are stored as metadata; the API does not fetch or probe supplied endpoints.
+
+## MCP gateway status
+
+The gateway exposes `/health` and `/mcp/:gatewaySlug` using the MCP Streamable HTTP transport. Requests require a bearer API key with `mcp:connect` (or `*`) and gateway ownership. The MCP surface provides `mkconnect.list_servers` and `mkconnect.list_tools` for catalog discovery. Registered upstream tools are proxied over Streamable HTTP only when their endpoint uses HTTPS and its exact hostname is listed in `MCP_ALLOWED_HOSTS` (comma-separated). Redirects are rejected and each upstream invocation has a 30-second timeout. The allowlist is an operator trust boundary; production deployments should also enforce network-level egress controls that deny private and link-local destinations. Per-server credentials and non-HTTP transports are not supported yet; do not register authenticated upstreams until that capability is added.
+
+## Worker retention policy
+
+The worker periodically removes expired sessions, API keys revoked more than 30 days ago, and audit events older than 365 days. Configure the cadence with `WORKER_CLEANUP_INTERVAL_MS` (default `900000`). It does not process user tool invocations or external jobs yet.
+
+## Database safety
+
+Migration generation and application are separate operations. Do not run migration commands against production without an explicit deployment plan, backup, and approval. The application startup does not automatically apply migrations.

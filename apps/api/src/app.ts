@@ -1,9 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { secureHeaders } from 'hono/secure-headers';
+import { cors } from 'hono/cors';
 import { ZodError } from 'zod';
 import { digestToken, generateApiKey, hashPassword, verifyPassword } from '@mkconnect/auth';
-import { createApiKeySchema, emailSchema, idSchema } from '@mkconnect/schemas';
+import { createApiKeySchema, createGatewaySchema, createMcpServerSchema, createToolSchema, emailSchema, idSchema } from '@mkconnect/schemas';
 import type { AuthRepository } from './auth-repository';
 
 const SESSION_COOKIE = 'mkconnect_session';
@@ -43,8 +45,14 @@ function readSessionHash(token: string | undefined): string | undefined {
   return digestToken(token).hash;
 }
 
+function isUniqueViolation(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && 'code' in error && error.code === '23505');
+}
+
 export function createApp(repository: AuthRepository) {
   const app = new Hono();
+  app.use('*', cors({ origin: process.env.WEB_ORIGIN ?? 'http://localhost:3000', credentials: true, allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'], allowHeaders: ['Content-Type', 'Authorization'] }));
+  app.use('*', secureHeaders());
 
   app.get('/health', (c) => c.json({ status: 'ok', service: 'api' }));
 
@@ -71,6 +79,9 @@ export function createApp(repository: AuthRepository) {
       });
       return c.json({ user: { id: user.id, email: user.email, name: user.name } }, 201);
     } catch (error) {
+      if (isUniqueViolation(error)) {
+        return c.json({ error: 'An account with this email already exists' }, 409);
+      }
       if (error instanceof ZodError) return c.json({ error: 'Invalid email address' }, 400);
       if (error instanceof Error && /Password|Name|Invalid request/.test(error.message)) {
         return c.json({ error: error.message }, 400);
@@ -170,6 +181,129 @@ export function createApp(repository: AuthRepository) {
     if (!parsedId.success) return c.json({ error: 'API key not found' }, 404);
     const revoked = await repository.revokeApiKey(user.id, parsedId.data);
     if (!revoked) return c.json({ error: 'API key not found' }, 404);
+    return c.json({ status: 'ok' });
+  });
+
+  async function getBearerPrincipal(c: Context) {
+    const authorization = c.req.header('authorization');
+    if (!authorization || !/^Bearer\s+/i.test(authorization)) return undefined;
+    const token = authorization.replace(/^Bearer\s+/i, '').trim();
+    if (token.length < 32 || token.length > 512) return undefined;
+    const result = await repository.findApiKey(digestToken(token).hash, new Date());
+    return result;
+  }
+
+  function hasScope(scopes: string[], required: string) {
+    return scopes.includes(required) || scopes.includes('*');
+  }
+
+  app.get('/v1/gateways', async (c) => {
+    const principal = await getBearerPrincipal(c);
+    if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
+    if (!hasScope(principal.scopes, 'gateways:read')) return c.json({ error: 'Insufficient scope' }, 403);
+    return c.json({ gateways: await repository.listGateways(principal.user.id) });
+  });
+
+  app.post('/v1/gateways', async (c) => {
+    const principal = await getBearerPrincipal(c);
+    if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
+    if (!hasScope(principal.scopes, 'gateways:write')) return c.json({ error: 'Insufficient scope' }, 403);
+    const parsed = createGatewaySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Invalid gateway details' }, 400);
+    try {
+      const gateway = await repository.createGateway({ ...parsed.data, ownerUserId: principal.user.id });
+      return c.json({ gateway }, 201);
+    } catch (error) {
+      if (isUniqueViolation(error)) return c.json({ error: 'Gateway slug already exists' }, 409);
+      throw error;
+    }
+  });
+
+  app.delete('/v1/gateways/:id', async (c) => {
+    const principal = await getBearerPrincipal(c);
+    if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
+    if (!hasScope(principal.scopes, 'gateways:write')) return c.json({ error: 'Insufficient scope' }, 403);
+    const id = idSchema.safeParse(c.req.param('id'));
+    if (!id.success || !(await repository.deleteGateway(principal.user.id, id.data))) return c.json({ error: 'Gateway not found' }, 404);
+    return c.json({ status: 'ok' });
+  });
+
+  app.get('/v1/gateways/:gatewayId/servers', async (c) => {
+    const principal = await getBearerPrincipal(c);
+    if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
+    if (!hasScope(principal.scopes, 'servers:read')) return c.json({ error: 'Insufficient scope' }, 403);
+    const gatewayId = idSchema.safeParse(c.req.param('gatewayId'));
+    if (!gatewayId.success) return c.json({ error: 'Gateway not found' }, 404);
+    const servers = await repository.listMcpServers(principal.user.id, gatewayId.data);
+    if (!servers) return c.json({ error: 'Gateway not found' }, 404);
+    return c.json({ servers });
+  });
+
+  app.post('/v1/gateways/:gatewayId/servers', async (c) => {
+    const principal = await getBearerPrincipal(c);
+    if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
+    if (!hasScope(principal.scopes, 'servers:write')) return c.json({ error: 'Insufficient scope' }, 403);
+    const gatewayId = idSchema.safeParse(c.req.param('gatewayId'));
+    const input = createMcpServerSchema.safeParse(await c.req.json().catch(() => null));
+    if (!gatewayId.success || !input.success) return c.json({ error: 'Invalid MCP server details' }, 400);
+    try {
+      const server = await repository.createMcpServer({ ...input.data, gatewayId: gatewayId.data, userId: principal.user.id });
+      if (!server) return c.json({ error: 'Gateway not found' }, 404);
+      return c.json({ server }, 201);
+    } catch (error) {
+      if (isUniqueViolation(error)) return c.json({ error: 'MCP server slug already exists' }, 409);
+      throw error;
+    }
+  });
+
+  app.delete('/v1/gateways/:gatewayId/servers/:id', async (c) => {
+    const principal = await getBearerPrincipal(c);
+    if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
+    if (!hasScope(principal.scopes, 'servers:write')) return c.json({ error: 'Insufficient scope' }, 403);
+    const gatewayId = idSchema.safeParse(c.req.param('gatewayId'));
+    const id = idSchema.safeParse(c.req.param('id'));
+    if (!gatewayId.success || !id.success || !(await repository.deleteMcpServer(principal.user.id, gatewayId.data, id.data))) return c.json({ error: 'MCP server not found' }, 404);
+    return c.json({ status: 'ok' });
+  });
+
+  app.get('/v1/gateways/:gatewayId/servers/:serverId/tools', async (c) => {
+    const principal = await getBearerPrincipal(c);
+    if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
+    if (!hasScope(principal.scopes, 'tools:read')) return c.json({ error: 'Insufficient scope' }, 403);
+    const gatewayId = idSchema.safeParse(c.req.param('gatewayId'));
+    const serverId = idSchema.safeParse(c.req.param('serverId'));
+    if (!gatewayId.success || !serverId.success) return c.json({ error: 'MCP server not found' }, 404);
+    const registeredTools = await repository.listTools(principal.user.id, gatewayId.data, serverId.data);
+    if (!registeredTools) return c.json({ error: 'MCP server not found' }, 404);
+    return c.json({ tools: registeredTools });
+  });
+
+  app.post('/v1/gateways/:gatewayId/servers/:serverId/tools', async (c) => {
+    const principal = await getBearerPrincipal(c);
+    if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
+    if (!hasScope(principal.scopes, 'tools:write')) return c.json({ error: 'Insufficient scope' }, 403);
+    const gatewayId = idSchema.safeParse(c.req.param('gatewayId'));
+    const serverId = idSchema.safeParse(c.req.param('serverId'));
+    const input = createToolSchema.safeParse(await c.req.json().catch(() => null));
+    if (!gatewayId.success || !serverId.success || !input.success) return c.json({ error: 'Invalid tool details' }, 400);
+    try {
+      const tool = await repository.createTool({ ...input.data, gatewayId: gatewayId.data, serverId: serverId.data, userId: principal.user.id });
+      if (!tool) return c.json({ error: 'MCP server not found' }, 404);
+      return c.json({ tool }, 201);
+    } catch (error) {
+      if (isUniqueViolation(error)) return c.json({ error: 'Tool name already exists on this server' }, 409);
+      throw error;
+    }
+  });
+
+  app.delete('/v1/gateways/:gatewayId/servers/:serverId/tools/:toolId', async (c) => {
+    const principal = await getBearerPrincipal(c);
+    if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
+    if (!hasScope(principal.scopes, 'tools:write')) return c.json({ error: 'Insufficient scope' }, 403);
+    const gatewayId = idSchema.safeParse(c.req.param('gatewayId'));
+    const serverId = idSchema.safeParse(c.req.param('serverId'));
+    const toolId = idSchema.safeParse(c.req.param('toolId'));
+    if (!gatewayId.success || !serverId.success || !toolId.success || !(await repository.deleteTool(principal.user.id, gatewayId.data, serverId.data, toolId.data))) return c.json({ error: 'Tool not found' }, 404);
     return c.json({ status: 'ok' });
   });
 

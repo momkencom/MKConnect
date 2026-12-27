@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app';
-import type { AuthRepository, AuthSession, AuthUser } from '../src/auth-repository';
+import type { AuthApiKey, AuthRepository, AuthSession, AuthUser, GatewayRecord, McpServerRecord, ToolRecord } from '../src/auth-repository';
 
 function createMemoryRepository(): AuthRepository {
   const users = new Map<string, AuthUser>();
@@ -25,6 +25,19 @@ function createMemoryRepository(): AuthRepository {
       return { session, user };
     },
     async revokeSession(tokenHash) { sessions.delete(tokenHash); },
+    async listApiKeys(): Promise<AuthApiKey[]> { return []; },
+    async createApiKey(input): Promise<AuthApiKey> { return { id: `key-${++nextId}`, name: input.name, keyPrefix: input.keyPrefix, scopes: input.scopes, lastUsedAt: null, expiresAt: input.expiresAt ?? null, createdAt: new Date() }; },
+    async revokeApiKey() { return false; },
+    async findApiKey() { return undefined; },
+    async listGateways(): Promise<GatewayRecord[]> { return []; },
+    async createGateway(input): Promise<GatewayRecord> { return { id: `gateway-${++nextId}`, ownerUserId: input.ownerUserId, name: input.name, slug: input.slug, status: 'active', config: {}, createdAt: new Date(), updatedAt: new Date() }; },
+    async deleteGateway() { return false; },
+    async listMcpServers(): Promise<McpServerRecord[] | undefined> { return undefined; },
+    async createMcpServer(): Promise<McpServerRecord | undefined> { return undefined; },
+    async deleteMcpServer() { return false; },
+    async listTools(): Promise<ToolRecord[] | undefined> { return undefined; },
+    async createTool(): Promise<ToolRecord | undefined> { return undefined; },
+    async deleteTool() { return false; },
   };
 }
 

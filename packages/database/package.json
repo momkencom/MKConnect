@@ -14,16 +14,17 @@
     "db:migrate:pg": "drizzle-kit migrate --config drizzle.pg.config.ts",
     "db:migrate:sqlite": "drizzle-kit migrate --config drizzle.sqlite.config.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "lint": "eslint src tests"
   },
   "dependencies": {
+    "better-sqlite3": "^12.4.1",
     "drizzle-orm": "^0.44.7",
     "postgres": "^3.4.7"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.19.0",
-    "better-sqlite3": "^12.4.1",
     "drizzle-kit": "^0.31.6",
     "typescript": "^5.9.3",
     "vitest": "^4.0.8"
