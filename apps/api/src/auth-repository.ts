@@ -1,4 +1,4 @@
-import { and, eq, gt, ilike } from 'drizzle-orm';
+import { and, eq, gt, ilike, isNull } from 'drizzle-orm';
 import type { PostgresDatabase } from '@mkconnect/database';
 import { apiKeys, sessions, users } from '@mkconnect/database/postgres';
 
@@ -17,12 +17,25 @@ export type AuthSession = {
   expiresAt: Date;
 };
 
+export type AuthApiKey = {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  scopes: string[];
+  lastUsedAt: Date | null;
+  expiresAt: Date | null;
+  createdAt: Date;
+};
+
 export interface AuthRepository {
   findUserByEmail(email: string): Promise<AuthUser | undefined>;
   createUser(input: { email: string; name?: string; passwordHash: string }): Promise<AuthUser>;
   createSession(input: { userId: string; tokenHash: string; expiresAt: Date; ipAddress?: string; userAgent?: string }): Promise<void>;
   findSession(tokenHash: string, now: Date): Promise<{ session: AuthSession; user: AuthUser } | undefined>;
   revokeSession(tokenHash: string): Promise<void>;
+  listApiKeys(userId: string): Promise<AuthApiKey[]>;
+  createApiKey(input: { userId: string; name: string; keyPrefix: string; keyHash: string; scopes: string[]; expiresAt?: Date }): Promise<AuthApiKey>;
+  revokeApiKey(userId: string, id: string): Promise<boolean>;
 }
 
 export function createDrizzleAuthRepository(db: PostgresDatabase): AuthRepository {
@@ -68,6 +81,35 @@ export function createDrizzleAuthRepository(db: PostgresDatabase): AuthRepositor
     },
     async revokeSession(tokenHash) {
       await db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
+    },
+    async listApiKeys(userId) {
+      return db.select({
+        id: apiKeys.id,
+        name: apiKeys.name,
+        keyPrefix: apiKeys.keyPrefix,
+        scopes: apiKeys.scopes,
+        lastUsedAt: apiKeys.lastUsedAt,
+        expiresAt: apiKeys.expiresAt,
+        createdAt: apiKeys.createdAt,
+      }).from(apiKeys).where(and(eq(apiKeys.userId, userId), isNull(apiKeys.revokedAt)));
+    },
+    async createApiKey(input) {
+      const [key] = await db.insert(apiKeys).values(input).returning({
+        id: apiKeys.id,
+        name: apiKeys.name,
+        keyPrefix: apiKeys.keyPrefix,
+        scopes: apiKeys.scopes,
+        lastUsedAt: apiKeys.lastUsedAt,
+        expiresAt: apiKeys.expiresAt,
+        createdAt: apiKeys.createdAt,
+      });
+      return key;
+    },
+    async revokeApiKey(userId, id) {
+      const result = await db.update(apiKeys).set({ revokedAt: new Date() })
+        .where(and(eq(apiKeys.userId, userId), eq(apiKeys.id, id), isNull(apiKeys.revokedAt)))
+        .returning({ id: apiKeys.id });
+      return result.length > 0;
     },
   };
 }

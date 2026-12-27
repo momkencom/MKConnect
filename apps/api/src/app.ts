@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { ZodError } from 'zod';
-import { digestToken, hashPassword, verifyPassword } from '@mkconnect/auth';
-import { emailSchema } from '@mkconnect/schemas';
+import { digestToken, generateApiKey, hashPassword, verifyPassword } from '@mkconnect/auth';
+import { createApiKeySchema, emailSchema, idSchema } from '@mkconnect/schemas';
 import type { AuthRepository } from './auth-repository';
 
 const SESSION_COOKIE = 'mkconnect_session';
@@ -36,6 +36,11 @@ function parseLogin(value: unknown): LoginInput {
 
 function issueSessionToken(): string {
   return randomBytes(32).toString('base64url');
+}
+
+function readSessionHash(token: string | undefined): string | undefined {
+  if (!token || token.length < 32 || token.length > 512) return undefined;
+  return digestToken(token).hash;
 }
 
 export function createApp(repository: AuthRepository) {
@@ -103,9 +108,9 @@ export function createApp(repository: AuthRepository) {
 
   app.get('/auth/me', async (c) => {
     const token = getCookie(c, SESSION_COOKIE);
-    if (!token) return c.json({ error: 'Unauthenticated' }, 401);
-    const { hash } = digestToken(token);
-    const result = await repository.findSession(hash, new Date());
+    const tokenHash = readSessionHash(token);
+    if (!tokenHash) return c.json({ error: 'Unauthenticated' }, 401);
+    const result = await repository.findSession(tokenHash, new Date());
     if (!result) {
       deleteCookie(c, SESSION_COOKIE, { path: '/' });
       return c.json({ error: 'Unauthenticated' }, 401);
@@ -115,8 +120,56 @@ export function createApp(repository: AuthRepository) {
 
   app.post('/auth/logout', async (c) => {
     const token = getCookie(c, SESSION_COOKIE);
-    if (token) await repository.revokeSession(digestToken(token).hash);
+    const tokenHash = readSessionHash(token);
+    if (tokenHash) await repository.revokeSession(tokenHash);
     deleteCookie(c, SESSION_COOKIE, { path: '/' });
+    return c.json({ status: 'ok' });
+  });
+
+  async function getAuthenticatedUser(c: Context) {
+    const tokenHash = readSessionHash(getCookie(c, SESSION_COOKIE));
+    if (!tokenHash) return undefined;
+    const result = await repository.findSession(tokenHash, new Date());
+    return result?.user;
+  }
+
+  app.get('/api-keys', async (c) => {
+    const user = await getAuthenticatedUser(c);
+    if (!user) return c.json({ error: 'Unauthenticated' }, 401);
+    const keys = await repository.listApiKeys(user.id);
+    return c.json({ apiKeys: keys });
+  });
+
+  app.post('/api-keys', async (c) => {
+    const user = await getAuthenticatedUser(c);
+    if (!user) return c.json({ error: 'Unauthenticated' }, 401);
+    let input;
+    try {
+      input = createApiKeySchema.parse(await c.req.json());
+    } catch {
+      return c.json({ error: 'Invalid API key details' }, 400);
+    }
+    const expiresAt = input.expiresAt ? new Date(input.expiresAt) : undefined;
+    if (expiresAt && expiresAt <= new Date()) return c.json({ error: 'Expiration must be in the future' }, 400);
+    const generated = generateApiKey();
+    const apiKey = await repository.createApiKey({
+      userId: user.id,
+      name: input.name,
+      keyPrefix: generated.prefix,
+      keyHash: generated.hash,
+      scopes: input.scopes,
+      expiresAt,
+    });
+    return c.json({ apiKey: { ...apiKey, token: generated.token } }, 201);
+  });
+
+  app.delete('/api-keys/:id', async (c) => {
+    const user = await getAuthenticatedUser(c);
+    if (!user) return c.json({ error: 'Unauthenticated' }, 401);
+    const parsedId = idSchema.safeParse(c.req.param('id'));
+    if (!parsedId.success) return c.json({ error: 'API key not found' }, 404);
+    const revoked = await repository.revokeApiKey(user.id, parsedId.data);
+    if (!revoked) return c.json({ error: 'API key not found' }, 404);
     return c.json({ status: 'ok' });
   });
 
