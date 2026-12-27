@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { RegistryPanel } from './registry-panel';
+import { AuditPanel } from './audit-panel';
 
 type User = { id: string; email: string; name: string | null };
 type ApiKey = { id: string; name: string; keyPrefix: string; scopes: string[] };
@@ -27,7 +28,7 @@ export default function HomePage() {
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [gateways, setGateways] = useState<Gateway[]>([]);
   const [keyName, setKeyName] = useState('My automation');
-  const [scopes, setScopes] = useState('gateways:read,gateways:write,servers:read,servers:write,tools:read,tools:write,mcp:connect');
+  const [scopes, setScopes] = useState('gateways:read,gateways:write,servers:read,servers:write,tools:read,tools:write,audit:read,mcp:connect');
   const [token, setToken] = useState('');
   const [newToken, setNewToken] = useState('');
   const [gatewayName, setGatewayName] = useState('My gateway');
@@ -69,6 +70,12 @@ export default function HomePage() {
     try { await request('/v1/gateways', { method: 'POST', body: JSON.stringify({ name: gatewayName, slug: gatewaySlug }) }, token); await loadGateways(); setMessage('Gateway created.'); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to create gateway'); }
   }
+  async function deleteGateway(gateway: Gateway) {
+    if (!window.confirm(`Delete gateway ${gateway.name} and all its registered resources?`)) return;
+    setError('');
+    try { await request(`/v1/gateways/${gateway.id}`, { method: 'DELETE' }, token); await loadGateways(); setMessage('Gateway deleted.'); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to delete gateway'); }
+  }
 
   if (busy) return <main className="shell"><p className="muted">Loading MKConnect…</p></main>;
   return <main className="shell">
@@ -90,10 +97,11 @@ export default function HomePage() {
         <div className="panel"><div className="panel-head"><div><p className="eyebrow">GATEWAY REGISTRY</p><h2>Gateways</h2></div><span className="count">{gateways.length}</span></div>
           <label className="token-label">Bearer API key<input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Paste a key or generate one" autoComplete="off"/></label>
           <form onSubmit={createGateway} className="form gateway-form"><label>Gateway name<input value={gatewayName} onChange={(e) => setGatewayName(e.target.value)} required maxLength={120}/></label><label>Slug<input value={gatewaySlug} onChange={(e) => setGatewaySlug(e.target.value)} required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxLength={80}/></label><button className="button primary" disabled={!token}>Create gateway</button></form>
-          <div className="items">{gateways.map((gateway) => <div className="item" key={gateway.id}><div><b>{gateway.name}</b><code>/{gateway.slug}</code><small>{gateway.status}</small></div><span className="tag">MCP</span></div>)}{!gateways.length && <p className="muted">Use a key with gateway permissions to load your gateways.</p>}</div>
+          <div className="items">{gateways.map((gateway) => <div className="item" key={gateway.id}><div><b>{gateway.name}</b><code>/{gateway.slug}</code><small>{gateway.status}</small></div><div className="item-actions"><span className="tag">MCP</span><button className="button danger" onClick={() => void deleteGateway(gateway)}>Delete</button></div></div>)}{!gateways.length && <p className="muted">Use a key with gateway permissions to load your gateways.</p>}</div>
         </div>
       </section>
       <RegistryPanel token={token} gateways={gateways} />
+      <AuditPanel token={token} />
     </>}
     <footer><span>MKConnect · Multi-tenant integration platform</span><span>API: {API}</span></footer>
   </main>;
