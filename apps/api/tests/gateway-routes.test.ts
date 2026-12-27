@@ -85,6 +85,9 @@ describe('gateway management API', () => {
     await expect(response.json()).resolves.toMatchObject({ events: [{ action: 'gateway.created', resourceType: 'gateway' }] });
     const invalidLimit = await app.request('/v1/audit-logs?limit=101', { headers: { authorization: `Bearer ${token}` } });
     expect(invalidLimit.status).toBe(400);
+    const missingScope = setup(['gateways:read']);
+    const forbidden = await missingScope.app.request('/v1/audit-logs', { headers: { authorization: `Bearer ${missingScope.token}` } });
+    expect(forbidden.status).toBe(403);
   });
 
   it('requires a bearer API key and the matching write scope', async () => {
@@ -117,5 +120,18 @@ describe('gateway management API', () => {
     await expect(version.json()).resolves.toMatchObject({ version: { version: 2, isActive: true } });
     const versions = await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}/tools/${createdTool.id}/schemas`, { headers });
     await expect(versions.json()).resolves.toMatchObject({ versions: [{ version: 2, isActive: true }, { version: 1, isActive: false }] });
+
+    const deleteTool = await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}/tools/${createdTool.id}`, { method: 'DELETE', headers });
+    expect(deleteTool.status).toBe(200);
+    expect((await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}/tools`, { headers })).status).toBe(200);
+    await expect((await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}/tools`, { headers })).json()).resolves.toMatchObject({ tools: [] });
+
+    const deleteServer = await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}`, { method: 'DELETE', headers });
+    expect(deleteServer.status).toBe(200);
+    await expect((await app.request(`/v1/gateways/${gateway.id}/servers`, { headers })).json()).resolves.toMatchObject({ servers: [] });
+
+    const deleteGateway = await app.request(`/v1/gateways/${gateway.id}`, { method: 'DELETE', headers });
+    expect(deleteGateway.status).toBe(200);
+    await expect((await app.request('/v1/gateways', { headers })).json()).resolves.toMatchObject({ gateways: [] });
   });
 });
