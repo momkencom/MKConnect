@@ -8,7 +8,7 @@ import { z } from 'zod';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { getAllowedUpstreamUrl } from './upstream-policy';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { digestToken } from '@mkconnect/auth';
+import { decryptSecret, digestToken, type EncryptedSecret } from '@mkconnect/auth';
 import { createPostgresDatabase } from '@mkconnect/database';
 import { apiKeys, gateways, mcpServers, tools, users } from '@mkconnect/database/postgres';
 
@@ -39,7 +39,7 @@ app.all('/mcp/:gatewaySlug', async (c) => {
   if (!gateway) return c.json({ error: 'Gateway not found' }, 404);
   await db.update(apiKeys).set({ lastUsedAt: now }).where(eq(apiKeys.id, principal.keyId));
 
-  const registeredServers = await db.select({ id: mcpServers.id, name: mcpServers.name, slug: mcpServers.slug, transport: mcpServers.transport, endpointUrl: mcpServers.endpointUrl, status: mcpServers.status })
+  const registeredServers = await db.select({ id: mcpServers.id, name: mcpServers.name, slug: mcpServers.slug, transport: mcpServers.transport, endpointUrl: mcpServers.endpointUrl, status: mcpServers.status, authConfig: mcpServers.authConfig })
     .from(mcpServers).where(and(eq(mcpServers.gatewayId, gateway.id), eq(mcpServers.status, 'active')));
   const registeredTools = registeredServers.length
     ? await db.select({ id: tools.id, mcpServerId: tools.mcpServerId, name: tools.name, description: tools.description, inputSchema: tools.inputSchema, enabled: tools.enabled })
@@ -48,7 +48,7 @@ app.all('/mcp/:gatewaySlug', async (c) => {
 
   const server = new McpServer({ name: `mkconnect-${gateway.slug}`, version: '0.1.0' });
   server.registerTool('mkconnect.list_servers', { description: 'List MCP servers registered in this gateway.', inputSchema: {} }, async () => ({
-    content: [{ type: 'text', text: JSON.stringify(registeredServers.map(({ id, name, slug, transport, endpointUrl }) => ({ id, name, slug, transport, endpointUrl }))) }],
+    content: [{ type: 'text', text: JSON.stringify(registeredServers.map(({ id, name, slug, transport, endpointUrl, authConfig }) => ({ id, name, slug, transport, endpointUrl, hasCredential: authConfig.authType === 'bearer' && Boolean(authConfig.encrypted) }))) }],
   }));
   server.registerTool('mkconnect.list_tools', { description: 'List tool definitions registered in this gateway.', inputSchema: {} }, async () => ({
     content: [{ type: 'text', text: JSON.stringify(registeredTools.map(({ id, mcpServerId, name, description, inputSchema }) => ({ id, mcpServerId, name, description, inputSchema }))) }],
@@ -68,9 +68,19 @@ app.all('/mcp/:gatewaySlug', async (c) => {
       inputSchema: z.record(z.string(), z.unknown()),
     }, async (args) => {
       const remoteClient = new Client({ name: 'mkconnect-gateway-proxy', version: '0.1.0' });
+      let authorization: string | undefined;
+      try {
+        if (upstream.authConfig.authType === 'bearer') {
+          const encryptionKey = process.env.MCP_CREDENTIALS_ENCRYPTION_KEY;
+          if (!encryptionKey || !upstream.authConfig.encrypted || typeof upstream.authConfig.encrypted !== 'object') throw new Error('Credential decryption is unavailable');
+          authorization = `Bearer ${decryptSecret(upstream.authConfig.encrypted as EncryptedSecret, encryptionKey, `mkconnect:mcp-server:${upstream.id}:credential:v1`)}`;
+        }
+      } catch {
+        return { isError: true, content: [{ type: 'text', text: `Upstream credentials for ${upstream.name} are unavailable or invalid.` }] };
+      }
       const remoteTransport = new StreamableHTTPClientTransport(upstreamUrl, {
         redirectPolicy: 'same-origin',
-        requestInit: { redirect: 'error', signal: AbortSignal.timeout(30_000) },
+        requestInit: { ...(authorization ? { headers: { Authorization: authorization } } : {}), redirect: 'error', signal: AbortSignal.timeout(30_000) },
       });
       try {
         await remoteClient.connect(remoteTransport);

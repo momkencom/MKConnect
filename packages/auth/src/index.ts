@@ -1,4 +1,4 @@
-import { randomBytes, scrypt as scryptCallback, timingSafeEqual, createHash } from 'node:crypto';
+import { randomBytes, scrypt as scryptCallback, timingSafeEqual, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
 
 const API_KEY_PREFIX = 'mk_live';
 const API_KEY_PUBLIC_BYTES = 9;
@@ -93,4 +93,39 @@ export async function verifyPassword(password: string, encodedHash: string): Pro
   } catch {
     return false;
   }
+}
+
+export type EncryptedSecret = { version: 1; iv: string; authTag: string; ciphertext: string };
+
+function decodeEncryptionKey(encodedKey: string): Buffer {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(encodedKey)) throw new Error('MCP_CREDENTIALS_ENCRYPTION_KEY must be a 32-byte base64url key');
+  const key = Buffer.from(encodedKey, 'base64url');
+  if (key.length !== 32 || key.toString('base64url') !== encodedKey) throw new Error('MCP_CREDENTIALS_ENCRYPTION_KEY must be a 32-byte base64url key');
+  return key;
+}
+
+/** Encrypts a server credential with AES-256-GCM. The caller must keep the key outside the database. */
+export function encryptSecret(value: string, encodedKey: string, associatedData: string): EncryptedSecret {
+  if (!value || value.length > 4096) throw new Error('Secret must contain between 1 and 4096 characters');
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', decodeEncryptionKey(encodedKey), iv);
+  cipher.setAAD(Buffer.from(associatedData, 'utf8'));
+  const ciphertext = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+  return { version: 1, iv: iv.toString('base64url'), authTag: cipher.getAuthTag().toString('base64url'), ciphertext: ciphertext.toString('base64url') };
+}
+
+/** Decrypts a credential and rejects malformed payloads, wrong keys, or altered ciphertext. */
+export function decryptSecret(payload: EncryptedSecret, encodedKey: string, associatedData: string): string {
+  if (payload.version !== 1 || !/^[A-Za-z0-9_-]{16}$/.test(payload.iv) || !/^[A-Za-z0-9_-]{22}$/.test(payload.authTag) || !/^[A-Za-z0-9_-]*$/.test(payload.ciphertext)) {
+    throw new Error('Invalid encrypted secret payload');
+  }
+  const key = decodeEncryptionKey(encodedKey);
+  const iv = Buffer.from(payload.iv, 'base64url');
+  const authTag = Buffer.from(payload.authTag, 'base64url');
+  const ciphertext = Buffer.from(payload.ciphertext, 'base64url');
+  if (iv.length !== 12 || authTag.length !== 16) throw new Error('Invalid encrypted secret payload');
+  const decipher = createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAAD(Buffer.from(associatedData, 'utf8'));
+  decipher.setAuthTag(authTag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
 }

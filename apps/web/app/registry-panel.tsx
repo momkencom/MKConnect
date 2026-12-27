@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 
 type Gateway = { id: string; name: string };
-type McpServer = { id: string; name: string; slug: string; endpointUrl: string | null; transport: string; status: string };
+type McpServer = { id: string; name: string; slug: string; endpointUrl: string | null; transport: string; status: string; hasCredential?: boolean };
 type Tool = { id: string; name: string; description: string | null; enabled: boolean; inputSchema: Record<string, unknown> };
 type SchemaVersion = { id: string; version: number; schema: Record<string, unknown>; isActive: boolean; createdAt: string };
 const API = (process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000').replace(/\/$/, '');
@@ -30,6 +30,7 @@ export function RegistryPanel({ token, gateways }: { token: string; gateways: Ga
   const [endpoint, setEndpoint] = useState('https://mcp.example.com/mcp');
   const [toolName, setToolName] = useState('search_contacts');
   const [description, setDescription] = useState('Search contacts');
+  const [bearerToken, setBearerToken] = useState('');
   const [schema, setSchema] = useState('{\n  "type": "object",\n  "properties": { "query": { "type": "string" } }\n}');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -70,6 +71,21 @@ export function RegistryPanel({ token, gateways }: { token: string; gateways: Ga
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to register tool; check the JSON schema'); }
     finally { setBusy(false); }
   }
+  async function saveCredential(event: FormEvent) {
+    event.preventDefault(); setError(''); setBusy(true);
+    try {
+      await call(`/v1/gateways/${gatewayId}/servers/${serverId}/credentials`, token, { method: 'PUT', body: JSON.stringify({ type: 'bearer', token: bearerToken }) });
+      setBearerToken(''); await refreshServers();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to save upstream credential'); }
+    finally { setBusy(false); }
+  }
+  async function removeCredential() {
+    if (!window.confirm('Remove the stored upstream bearer credential?')) return;
+    setError(''); setBusy(true);
+    try { await call(`/v1/gateways/${gatewayId}/servers/${serverId}/credentials`, token, { method: 'DELETE' }); await refreshServers(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to remove upstream credential'); }
+    finally { setBusy(false); }
+  }
   async function deleteServer(server: McpServer) {
     if (!window.confirm(`Delete ${server.name} and its registered tools?`)) return;
     setError(''); setBusy(true);
@@ -102,6 +118,7 @@ export function RegistryPanel({ token, gateways }: { token: string; gateways: Ga
     </div>
     <div className="items"><h3>Registered servers</h3>{servers.map((server) => <div className="item" key={server.id}><div><b>{server.name}</b><code>{server.slug} · {server.transport}</code><small>{server.endpointUrl ?? 'No endpoint'}</small></div><div className="item-actions"><span className="tag">{server.status}</span><button className="button danger" disabled={busy} onClick={() => void deleteServer(server)}>Delete</button></div></div>)}{servers.length === 0 && <p className="muted">Register a server under a gateway to catalogue its tools.</p>}</div>
     <div className="items"><h3>Registered tools</h3>{tools.map((tool) => <div className="item" key={tool.id}><div><b>{tool.name}</b><small>{tool.description ?? 'No description'}</small></div><div className="item-actions"><span className="tag">{tool.enabled ? 'Enabled' : 'Disabled'}</span><button className="button danger" disabled={busy} onClick={() => void deleteTool(tool)}>Delete</button></div></div>)}{serverId && tools.length === 0 && <p className="muted">No tools registered on this server.</p>}</div>
+    {serverId && <div className="schema-history"><div className="panel-head"><div><p className="eyebrow">UPSTREAM AUTHENTICATION</p><h3>Server bearer credential</h3></div><span className="tag">{servers.find((server) => server.id === serverId)?.hasCredential ? 'Configured' : 'Not configured'}</span></div><form className="form credential-form" onSubmit={saveCredential}><label>Bearer token<input type="password" value={bearerToken} onChange={(event) => setBearerToken(event.target.value)} autoComplete="new-password" placeholder="Enter upstream bearer token" required maxLength={4096} /></label><div className="item-actions"><button className="button primary" disabled={busy || !token || !bearerToken.trim()}>Save encrypted credential</button>{servers.find((server) => server.id === serverId)?.hasCredential && <button type="button" className="button danger" disabled={busy} onClick={() => void removeCredential()}>Remove credential</button>}</div><small className="muted">The token is encrypted before storage and is never returned by the API. Configure the same encryption key on the API and MCP gateway services.</small></form></div>}
     {selectedTool && <div className="schema-history"><div className="panel-head"><div><p className="eyebrow">VERSION CONTROL</p><h3>{selectedTool.name} · input schema</h3></div><span className="count">{versions.length} versions</span></div><form className="form" onSubmit={publishSchema}><label>Publish a new schema version<textarea rows={7} value={schema} onChange={(event) => setSchema(event.target.value)} required /></label><button className="button primary" disabled={busy || !token}>Publish schema version</button></form><div className="items">{versions.map((version) => <details className="version" key={version.id}><summary><b>Version {version.version}</b><span className="tag">{version.isActive ? 'Active' : 'Archived'}</span><small>{new Date(version.createdAt).toLocaleString()}</small></summary><pre>{JSON.stringify(version.schema, null, 2)}</pre></details>)}{versions.length === 0 && <p className="muted">No schema history available.</p>}</div></div>}
   </section>;
 }

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  decryptSecret,
   digestToken,
+  encryptSecret,
   generateApiKey,
   hashPassword,
   verifyPassword,
@@ -51,5 +53,28 @@ describe('password hashing', () => {
 
   it('rejects malformed or unsupported password hashes', async () => {
     await expect(verifyPassword('any password', 'bcrypt$invalid')).resolves.toBe(false);
+  });
+});
+
+describe('encrypted upstream credentials', () => {
+  const key = Buffer.alloc(32, 7).toString('base64url');
+  const aad = 'mkconnect:mcp-server:server-123:credential:v1';
+
+  it('round-trips a credential with authenticated encryption', () => {
+    const encrypted = encryptSecret('upstream-secret-value', key, aad);
+    expect(encrypted.ciphertext).not.toContain('upstream-secret-value');
+    expect(decryptSecret(encrypted, key, aad)).toBe('upstream-secret-value');
+  });
+
+  it('rejects a modified payload, a different key, and a different server context', () => {
+    const encrypted = encryptSecret('upstream-secret-value', key, aad);
+    expect(() => decryptSecret({ ...encrypted, ciphertext: `${encrypted.ciphertext.slice(0, -1)}A` }, key, aad)).toThrow();
+    expect(() => decryptSecret(encrypted, Buffer.alloc(32, 8).toString('base64url'), aad)).toThrow();
+    expect(() => decryptSecret(encrypted, key, 'mkconnect:mcp-server:other:credential:v1')).toThrow();
+  });
+
+  it('rejects invalid encryption keys and empty secrets', () => {
+    expect(() => encryptSecret('value', 'not-a-key', aad)).toThrow('32-byte base64url key');
+    expect(() => encryptSecret('', key, aad)).toThrow('between 1 and 4096');
   });
 });

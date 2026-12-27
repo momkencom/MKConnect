@@ -11,6 +11,7 @@ function setup(scopes: string[]) {
   const servers: McpServerRecord[] = [];
   const registeredTools: ToolRecord[] = [];
   const schemaVersions: ToolSchemaRecord[] = [];
+  const credentialIds = new Set<string>();
   const repository = {
     findApiKey: async (hash: string) => hash === digestToken(generated.token).hash ? { user, scopes } : undefined,
     listGateways: async (userId: string) => gateways.filter((gateway) => gateway.ownerUserId === userId),
@@ -25,7 +26,7 @@ function setup(scopes: string[]) {
       gateways.splice(index, 1);
       return true;
     },
-    listMcpServers: async (userId: string, gatewayId: string) => gateways.some((gateway) => gateway.id === gatewayId && gateway.ownerUserId === userId) ? servers.filter((server) => server.gatewayId === gatewayId) : undefined,
+    listMcpServers: async (userId: string, gatewayId: string) => gateways.some((gateway) => gateway.id === gatewayId && gateway.ownerUserId === userId) ? servers.filter((server) => server.gatewayId === gatewayId).map((server) => ({ ...server, hasCredential: credentialIds.has(server.id) })) : undefined,
     createMcpServer: async (input: { userId: string; gatewayId: string; name: string; slug: string; endpointUrl?: string; transport: string }) => {
       if (!gateways.some((gateway) => gateway.id === input.gatewayId && gateway.ownerUserId === input.userId)) return undefined;
       const server: McpServerRecord = { id: '00000000-0000-4000-8000-000000000002', gatewayId: input.gatewayId, name: input.name, slug: input.slug, endpointUrl: input.endpointUrl ?? null, transport: input.transport, status: 'active', createdAt: new Date(), updatedAt: new Date() };
@@ -37,6 +38,11 @@ function setup(scopes: string[]) {
       const index = servers.findIndex((server) => server.id === id && server.gatewayId === gatewayId);
       if (index < 0) return false;
       servers.splice(index, 1);
+      return true;
+    },
+    setMcpServerCredential: async (userId: string, gatewayId: string, serverId: string, authConfig: Record<string, unknown>) => {
+      if (!gateways.some((gateway) => gateway.id === gatewayId && gateway.ownerUserId === userId) || !servers.some((server) => server.id === serverId && server.gatewayId === gatewayId)) return false;
+      if (authConfig.authType === 'bearer') credentialIds.add(serverId); else credentialIds.delete(serverId);
       return true;
     },
     listTools: async (userId: string, gatewayId: string, serverId: string) => {
@@ -110,6 +116,20 @@ describe('gateway management API', () => {
     const listing = await app.request(`/v1/gateways/${gateway.id}/servers`, { headers });
     await expect(listing.json()).resolves.toMatchObject({ servers: [{ slug: 'crm', transport: 'streamable-http' }] });
     const { server: registeredServer } = await server.json() as { server: McpServerRecord };
+    const previousKey = process.env.MCP_CREDENTIALS_ENCRYPTION_KEY;
+    process.env.MCP_CREDENTIALS_ENCRYPTION_KEY = Buffer.alloc(32, 3).toString('base64url');
+    try {
+      const credential = await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}/credentials`, { method: 'PUT', headers, body: JSON.stringify({ type: 'bearer', token: 'example-bearer-value' }) });
+      expect(credential.status).toBe(200);
+      await expect(credential.json()).resolves.toMatchObject({ hasCredential: true });
+      await expect((await app.request(`/v1/gateways/${gateway.id}/servers`, { headers })).json()).resolves.toMatchObject({ servers: [{ hasCredential: true }] });
+      const removed = await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}/credentials`, { method: 'DELETE', headers });
+      expect(removed.status).toBe(200);
+      await expect((await app.request(`/v1/gateways/${gateway.id}/servers`, { headers })).json()).resolves.toMatchObject({ servers: [{ hasCredential: false }] });
+    } finally {
+      if (previousKey === undefined) delete process.env.MCP_CREDENTIALS_ENCRYPTION_KEY;
+      else process.env.MCP_CREDENTIALS_ENCRYPTION_KEY = previousKey;
+    }
     const tool = await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}/tools`, { method: 'POST', headers, body: JSON.stringify({ name: 'search_contacts', description: 'Search contacts', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } }) });
     expect(tool.status).toBe(201);
     const toolList = await app.request(`/v1/gateways/${gateway.id}/servers/${registeredServer.id}/tools`, { headers });

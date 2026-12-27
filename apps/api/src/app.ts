@@ -4,7 +4,7 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { secureHeaders } from 'hono/secure-headers';
 import { cors } from 'hono/cors';
 import { ZodError } from 'zod';
-import { digestToken, generateApiKey, hashPassword, verifyPassword } from '@mkconnect/auth';
+import { digestToken, encryptSecret, generateApiKey, hashPassword, verifyPassword } from '@mkconnect/auth';
 import { createApiKeySchema, createGatewaySchema, createMcpServerSchema, createToolSchema, createToolSchemaVersionSchema, emailSchema, idSchema } from '@mkconnect/schemas';
 import type { AuthRepository } from './auth-repository';
 
@@ -51,7 +51,7 @@ function isUniqueViolation(error: unknown): boolean {
 
 export function createApp(repository: AuthRepository) {
   const app = new Hono();
-  app.use('*', cors({ origin: process.env.WEB_ORIGIN ?? 'http://localhost:3000', credentials: true, allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'], allowHeaders: ['Content-Type', 'Authorization'] }));
+  app.use('*', cors({ origin: process.env.WEB_ORIGIN ?? 'http://localhost:3000', credentials: true, allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'], allowHeaders: ['Content-Type', 'Authorization'] }));
   app.use('*', secureHeaders());
 
   app.get('/health', (c) => c.json({ status: 'ok', service: 'api' }));
@@ -235,6 +235,36 @@ export function createApp(repository: AuthRepository) {
     const requestedLimit = Number(c.req.query('limit') ?? 50);
     if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 100) return c.json({ error: 'Limit must be between 1 and 100' }, 400);
     return c.json({ events: await repository.listAuditLogs(principal.user.id, requestedLimit) });
+  });
+
+  app.put('/v1/gateways/:gatewayId/servers/:serverId/credentials', async (c) => {
+    const principal = await getBearerPrincipal(c);
+    if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
+    if (!hasScope(principal.scopes, 'servers:write')) return c.json({ error: 'Insufficient scope' }, 403);
+    const gatewayId = idSchema.safeParse(c.req.param('gatewayId'));
+    const serverId = idSchema.safeParse(c.req.param('serverId'));
+    const body = await c.req.json().catch(() => null) as { type?: unknown; token?: unknown } | null;
+    if (!gatewayId.success || !serverId.success || body?.type !== 'bearer' || typeof body.token !== 'string' || !body.token.trim() || body.token.length > 4096 || /[\r\n]/.test(body.token)) {
+      return c.json({ error: 'Provide a bearer token between 1 and 4096 characters' }, 400);
+    }
+    const encryptionKey = process.env.MCP_CREDENTIALS_ENCRYPTION_KEY;
+    if (!encryptionKey) return c.json({ error: 'Upstream credential encryption is not configured' }, 503);
+    let encrypted;
+    try { encrypted = encryptSecret(body.token.trim(), encryptionKey, `mkconnect:mcp-server:${serverId.data}:credential:v1`); }
+    catch { return c.json({ error: 'Upstream credential encryption is not configured correctly' }, 503); }
+    const saved = await repository.setMcpServerCredential(principal.user.id, gatewayId.data, serverId.data, { authType: 'bearer', encrypted });
+    if (!saved) return c.json({ error: 'MCP server not found' }, 404);
+    return c.json({ status: 'ok', hasCredential: true });
+  });
+
+  app.delete('/v1/gateways/:gatewayId/servers/:serverId/credentials', async (c) => {
+    const principal = await getBearerPrincipal(c);
+    if (!principal) return c.json({ error: 'Unauthenticated' }, 401);
+    if (!hasScope(principal.scopes, 'servers:write')) return c.json({ error: 'Insufficient scope' }, 403);
+    const gatewayId = idSchema.safeParse(c.req.param('gatewayId'));
+    const serverId = idSchema.safeParse(c.req.param('serverId'));
+    if (!gatewayId.success || !serverId.success || !(await repository.setMcpServerCredential(principal.user.id, gatewayId.data, serverId.data, {}))) return c.json({ error: 'MCP server not found' }, 404);
+    return c.json({ status: 'ok', hasCredential: false });
   });
 
   app.get('/v1/gateways/:gatewayId/servers', async (c) => {

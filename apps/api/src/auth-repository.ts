@@ -6,7 +6,7 @@ export type AuthUser = { id: string; email: string; name: string | null; passwor
 export type AuthSession = { id: string; userId: string; tokenHash: string; expiresAt: Date };
 export type AuthApiKey = { id: string; name: string; keyPrefix: string; scopes: string[]; lastUsedAt: Date | null; expiresAt: Date | null; createdAt: Date };
 export type GatewayRecord = { id: string; ownerUserId: string | null; name: string; slug: string; status: string; config: Record<string, unknown>; createdAt: Date; updatedAt: Date };
-export type McpServerRecord = { id: string; gatewayId: string; name: string; slug: string; endpointUrl: string | null; transport: string; status: string; createdAt: Date; updatedAt: Date };
+export type McpServerRecord = { id: string; gatewayId: string; name: string; slug: string; endpointUrl: string | null; transport: string; status: string; hasCredential?: boolean; createdAt: Date; updatedAt: Date };
 export type ToolRecord = { id: string; mcpServerId: string; name: string; description: string | null; inputSchema: Record<string, unknown>; enabled: boolean; createdAt: Date; updatedAt: Date };
 export type ToolSchemaRecord = { id: string; toolId: string; version: number; schema: Record<string, unknown>; isActive: boolean; createdAt: Date };
 
@@ -26,6 +26,7 @@ export interface AuthRepository {
   listMcpServers(userId: string, gatewayId: string): Promise<McpServerRecord[] | undefined>;
   createMcpServer(input: { userId: string; gatewayId: string; name: string; slug: string; endpointUrl?: string; transport: string }): Promise<McpServerRecord | undefined>;
   deleteMcpServer(userId: string, gatewayId: string, id: string): Promise<boolean>;
+  setMcpServerCredential(userId: string, gatewayId: string, serverId: string, authConfig: Record<string, unknown>): Promise<boolean>;
   listTools(userId: string, gatewayId: string, serverId: string): Promise<ToolRecord[] | undefined>;
   createTool(input: { userId: string; gatewayId: string; serverId: string; name: string; description?: string; inputSchema: Record<string, unknown> }): Promise<ToolRecord | undefined>;
   deleteTool(userId: string, gatewayId: string, serverId: string, toolId: string): Promise<boolean>;
@@ -89,7 +90,8 @@ export function createDrizzleAuthRepository(db: PostgresDatabase): AuthRepositor
     async listMcpServers(userId, gatewayId) {
       const [owned] = await db.select({ id: gateways.id }).from(gateways).where(and(eq(gateways.id, gatewayId), eq(gateways.ownerUserId, userId))).limit(1);
       if (!owned) return undefined;
-      return db.select({ id: mcpServers.id, gatewayId: mcpServers.gatewayId, name: mcpServers.name, slug: mcpServers.slug, endpointUrl: mcpServers.endpointUrl, transport: mcpServers.transport, status: mcpServers.status, createdAt: mcpServers.createdAt, updatedAt: mcpServers.updatedAt }).from(mcpServers).where(eq(mcpServers.gatewayId, gatewayId));
+      const rows = await db.select({ id: mcpServers.id, gatewayId: mcpServers.gatewayId, name: mcpServers.name, slug: mcpServers.slug, endpointUrl: mcpServers.endpointUrl, transport: mcpServers.transport, status: mcpServers.status, authConfig: mcpServers.authConfig, createdAt: mcpServers.createdAt, updatedAt: mcpServers.updatedAt }).from(mcpServers).where(eq(mcpServers.gatewayId, gatewayId));
+      return rows.map(({ authConfig, ...server }) => ({ ...server, hasCredential: authConfig.authType === 'bearer' && Boolean(authConfig.encrypted) }));
     },
     async createMcpServer(input) {
       const [gateway] = await db.select({ id: gateways.id }).from(gateways).where(and(eq(gateways.id, input.gatewayId), eq(gateways.ownerUserId, input.userId))).limit(1);
@@ -103,6 +105,13 @@ export function createDrizzleAuthRepository(db: PostgresDatabase): AuthRepositor
       if (!owned) return false;
       const rows = await db.delete(mcpServers).where(and(eq(mcpServers.gatewayId, gatewayId), eq(mcpServers.id, id))).returning({ id: mcpServers.id });
       if (rows[0]) await audit(userId, 'mcp_server.deleted', 'mcp_server', id);
+      return rows.length > 0;
+    },
+    async setMcpServerCredential(userId, gatewayId, serverId, authConfig) {
+      const [owned] = await db.select({ id: mcpServers.id }).from(mcpServers).innerJoin(gateways, eq(mcpServers.gatewayId, gateways.id)).where(and(eq(gateways.ownerUserId, userId), eq(gateways.id, gatewayId), eq(mcpServers.id, serverId))).limit(1);
+      if (!owned) return false;
+      const rows = await db.update(mcpServers).set({ authConfig, updatedAt: new Date() }).where(and(eq(mcpServers.gatewayId, gatewayId), eq(mcpServers.id, serverId))).returning({ id: mcpServers.id });
+      if (rows[0]) await audit(userId, authConfig.authType ? 'mcp_server.credentials_updated' : 'mcp_server.credentials_removed', 'mcp_server', serverId);
       return rows.length > 0;
     },
     async listTools(userId, gatewayId, serverId) {
