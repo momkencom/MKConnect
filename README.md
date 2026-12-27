@@ -4,7 +4,7 @@ MKConnect is a multi-tenant integration platform with a REST API, an MCP gateway
 
 ## Workspace
 
-- `apps/web` — Next.js dashboard for session sign-in, API-key management, and gateway creation
+- `apps/web` — Next.js dashboard for session sign-in, API-key management, gateway and MCP registry lifecycle, tool schema versioning, and audit activity
 - `apps/api` — authentication, API-key, gateway, MCP-server, and tool-catalog REST API
 - `apps/mcp-gateway` — authenticated Streamable HTTP MCP endpoint
 - `apps/worker` — scheduled retention and cleanup tasks
@@ -68,7 +68,7 @@ Use `Authorization: Bearer <api-key>`:
 - `GET|POST /v1/gateways/:gatewayId/servers/:serverId/tools/:toolId/schemas` (`tools:read` / `tools:write`) — list versions and activate a new schema version
 - `GET /v1/audit-logs?limit=50` (`audit:read`, limit 1–100) — read the caller’s audit feed
 
-All gateway, server, and tool operations enforce owner scoping. Tool creation stores schema version 1; schema updates atomically deactivate the previous version, insert the next version, and update the active tool schema. Mutations write audit events. MCP server endpoints are stored as metadata; the API does not fetch or probe supplied endpoints.
+All gateway, server, and tool operations enforce owner scoping. Tool creation stores schema version 1; schema updates atomically deactivate the previous version, insert the next version, and update the active tool schema. Mutations write audit events. MCP server endpoints are stored as metadata; the API does not fetch or probe supplied endpoints. Deleting a gateway or MCP server cascades to its child resources through the database foreign keys; deleting a tool also removes its schema history. These destructive actions should be treated as irreversible.
 
 ## MCP gateway status
 
