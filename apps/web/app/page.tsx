@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
+import { RegistryPanel } from './registry-panel';
 
 type User = { id: string; email: string; name: string | null };
 type ApiKey = { id: string; name: string; keyPrefix: string; scopes: string[] };
@@ -92,6 +93,7 @@ export default function HomePage() {
           <div className="items">{gateways.map((gateway) => <div className="item" key={gateway.id}><div><b>{gateway.name}</b><code>/{gateway.slug}</code><small>{gateway.status}</small></div><span className="tag">MCP</span></div>)}{!gateways.length && <p className="muted">Use a key with gateway permissions to load your gateways.</p>}</div>
         </div>
       </section>
+      <RegistryPanel token={token} gateways={gateways} />
     </>}
     <footer><span>MKConnect · Multi-tenant integration platform</span><span>API: {API}</span></footer>
   </main>;
