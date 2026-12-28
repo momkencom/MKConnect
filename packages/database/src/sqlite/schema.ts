@@ -60,3 +60,30 @@ export const auditLogs = sqliteTable('audit_logs', {
 
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
+
+export const jobs = sqliteTable('jobs', {
+  id: id(),
+  queue: text('queue').notNull().default('default'),
+  type: text('type').notNull(),
+  payload: jsonText<Record<string, unknown>>('payload').notNull(),
+  status: text('status', { enum: ['queued', 'running', 'completed', 'failed'] }).notNull().default('queued'),
+  attempts: integer('attempts').notNull().default(0),
+  maxAttempts: integer('max_attempts').notNull().default(5),
+  availableAt: integer('available_at').notNull(),
+  lockedAt: integer('locked_at'),
+  lockedBy: text('locked_by'),
+  leaseExpiresAt: integer('lease_expires_at'),
+  lastError: text('last_error'),
+  result: jsonText<Record<string, unknown>>('result'),
+  idempotencyKey: text('idempotency_key'),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+  completedAt: integer('completed_at'),
+}, (t) => [
+  uniqueIndex('jobs_queue_idempotency_uq').on(t.queue, t.idempotencyKey),
+  index('jobs_ready_idx').on(t.queue, t.status, t.availableAt, t.createdAt),
+  index('jobs_lease_idx').on(t.status, t.leaseExpiresAt),
+]);
+
+export type Job = typeof jobs.$inferSelect;
+export type NewJob = typeof jobs.$inferInsert;

@@ -1,6 +1,6 @@
-import { and, desc, eq, gt, ilike, isNull, max } from 'drizzle-orm';
-import type { PostgresDatabase } from '@mkconnect/database';
-import { apiKeys, auditLogs, gateways, mcpServers, sessions, toolSchemas, tools, users } from '@mkconnect/database/postgres';
+import { and, desc, eq, gt, isNull, max } from 'drizzle-orm';
+import type { SqliteDatabase } from '@mkconnect/database';
+import { apiKeys, auditLogs, gateways, mcpServers, sessions, toolSchemas, tools, users } from '@mkconnect/database/sqlite';
 
 export type AuthUser = { id: string; email: string; name: string | null; passwordHash: string | null; status: string };
 export type AuthSession = { id: string; userId: string; tokenHash: string; expiresAt: Date };
@@ -35,14 +35,14 @@ export interface AuthRepository {
   listAuditLogs(userId: string, limit: number): Promise<Array<{ id: string; action: string; resourceType: string; resourceId: string | null; metadata: Record<string, unknown>; createdAt: Date }>>;
 }
 
-export function createDrizzleAuthRepository(db: PostgresDatabase): AuthRepository {
+export function createDrizzleAuthRepository(db: SqliteDatabase): AuthRepository {
   async function audit(actorUserId: string, action: string, resourceType: string, resourceId: string) {
     await db.insert(auditLogs).values({ actorUserId, action, resourceType, resourceId });
   }
 
   return {
     async findUserByEmail(email) {
-      const [user] = await db.select({ id: users.id, email: users.email, name: users.name, passwordHash: users.passwordHash, status: users.status }).from(users).where(ilike(users.email, email.toLowerCase())).limit(1);
+      const [user] = await db.select({ id: users.id, email: users.email, name: users.name, passwordHash: users.passwordHash, status: users.status }).from(users).where(eq(users.email, email.toLowerCase())).limit(1);
       return user;
     },
     async createUser(input) {
@@ -122,9 +122,9 @@ export function createDrizzleAuthRepository(db: PostgresDatabase): AuthRepositor
     async createTool(input) {
       const [owned] = await db.select({ id: mcpServers.id }).from(mcpServers).innerJoin(gateways, eq(mcpServers.gatewayId, gateways.id)).where(and(eq(gateways.ownerUserId, input.userId), eq(gateways.id, input.gatewayId), eq(mcpServers.id, input.serverId))).limit(1);
       if (!owned) return undefined;
-      const tool = await db.transaction(async (tx) => {
-        const [created] = await tx.insert(tools).values({ mcpServerId: input.serverId, name: input.name, description: input.description, inputSchema: input.inputSchema }).returning();
-        await tx.insert(toolSchemas).values({ toolId: created.id, version: 1, schema: input.inputSchema, isActive: true });
+      const tool = db.transaction((tx) => {
+        const created = tx.insert(tools).values({ mcpServerId: input.serverId, name: input.name, description: input.description, inputSchema: input.inputSchema }).returning().get();
+        tx.insert(toolSchemas).values({ toolId: created.id, version: 1, schema: input.inputSchema, isActive: true }).run();
         return created;
       });
       await audit(input.userId, 'tool.created', 'tool', tool.id);
@@ -143,14 +143,14 @@ export function createDrizzleAuthRepository(db: PostgresDatabase): AuthRepositor
       return db.select().from(toolSchemas).where(eq(toolSchemas.toolId, toolId)).orderBy(desc(toolSchemas.version));
     },
     async createToolSchemaVersion(input) {
-      const created = await db.transaction(async (tx) => {
-        const [owned] = await tx.select({ id: tools.id }).from(tools).innerJoin(mcpServers, eq(tools.mcpServerId, mcpServers.id)).innerJoin(gateways, eq(mcpServers.gatewayId, gateways.id)).where(and(eq(gateways.ownerUserId, input.userId), eq(gateways.id, input.gatewayId), eq(mcpServers.id, input.serverId), eq(tools.id, input.toolId))).limit(1);
+      const created = db.transaction((tx) => {
+        const [owned] = tx.select({ id: tools.id }).from(tools).innerJoin(mcpServers, eq(tools.mcpServerId, mcpServers.id)).innerJoin(gateways, eq(mcpServers.gatewayId, gateways.id)).where(and(eq(gateways.ownerUserId, input.userId), eq(gateways.id, input.gatewayId), eq(mcpServers.id, input.serverId), eq(tools.id, input.toolId))).limit(1).all();
         if (!owned) return undefined;
-        const [current] = await tx.select({ version: max(toolSchemas.version) }).from(toolSchemas).where(eq(toolSchemas.toolId, input.toolId));
+        const [current] = tx.select({ version: max(toolSchemas.version) }).from(toolSchemas).where(eq(toolSchemas.toolId, input.toolId)).all();
         const nextVersion = (current?.version ?? 0) + 1;
-        await tx.update(toolSchemas).set({ isActive: false }).where(eq(toolSchemas.toolId, input.toolId));
-        const [schemaVersion] = await tx.insert(toolSchemas).values({ toolId: input.toolId, version: nextVersion, schema: input.schema, isActive: true }).returning();
-        await tx.update(tools).set({ inputSchema: input.schema, updatedAt: new Date() }).where(eq(tools.id, input.toolId));
+        tx.update(toolSchemas).set({ isActive: false }).where(eq(toolSchemas.toolId, input.toolId)).run();
+        const schemaVersion = tx.insert(toolSchemas).values({ toolId: input.toolId, version: nextVersion, schema: input.schema, isActive: true }).returning().get();
+        tx.update(tools).set({ inputSchema: input.schema, updatedAt: new Date() }).where(eq(tools.id, input.toolId)).run();
         return schemaVersion;
       });
       if (created) await audit(input.userId, 'tool.schema_version.created', 'tool', input.toolId);

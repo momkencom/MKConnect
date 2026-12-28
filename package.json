@@ -15,8 +15,8 @@
     "test": "turbo run test",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "db:generate:pg": "pnpm --filter @mkconnect/database db:generate:pg",
-    "db:generate:sqlite": "pnpm --filter @mkconnect/database db:generate:sqlite"
+    "db:generate": "pnpm --filter @mkconnect/database db:generate",
+    "db:migrate": "pnpm --filter @mkconnect/database db:migrate"
   },
   "devDependencies": {
     "prettier": "^3.6.2",

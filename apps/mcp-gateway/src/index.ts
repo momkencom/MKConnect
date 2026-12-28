@@ -10,12 +10,11 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { getAllowedUpstreamUrl } from './upstream-policy';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { decryptSecret, digestToken, type EncryptedSecret } from '@mkconnect/auth';
-import { createPostgresDatabase } from '@mkconnect/database';
-import { apiKeys, gateways, mcpServers, tools, users } from '@mkconnect/database/postgres';
+import { createSqliteDatabase } from '@mkconnect/database';
+import { apiKeys, gateways, mcpServers, tools, users } from '@mkconnect/database/sqlite';
 
-const connectionString = process.env.DATABASE_URL;
-if (!connectionString) throw new Error('DATABASE_URL is required');
-const { db, client } = createPostgresDatabase(connectionString);
+const databasePath = process.env.SQLITE_DATABASE_PATH ?? './.data/mkconnect.sqlite';
+const { db, client } = createSqliteDatabase(databasePath);
 const app = new Hono();
 const port = Number(process.env.MCP_GATEWAY_PORT ?? 4100);
 
@@ -108,7 +107,7 @@ app.all('/mcp/:gatewaySlug', async (c) => {
 const httpServer = serve({ fetch: app.fetch, port }, (info) => console.info(`MKConnect MCP gateway listening on ${info.port}`));
 async function shutdown() {
   httpServer.close();
-  await client.end({ timeout: 5 });
+  client.close();
   process.exit(0);
 }
 process.on('SIGINT', () => void shutdown());

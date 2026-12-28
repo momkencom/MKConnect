@@ -7,8 +7,8 @@ MKConnect is a multi-tenant integration platform with a REST API, an MCP gateway
 - `apps/web` — Next.js dashboard for session sign-in, API-key management, gateway and MCP registry lifecycle, tool schema versioning, and audit activity
 - `apps/api` — authentication, API-key, gateway, MCP-server, and tool-catalog REST API
 - `apps/mcp-gateway` — authenticated Streamable HTTP MCP endpoint
-- `apps/worker` — scheduled retention and cleanup tasks
-- `packages/database` — Drizzle schemas, PostgreSQL and SQLite clients, and migrations
+- `apps/worker` — SQLite-backed durable job processing and retention cleanup
+- `packages/database` — Drizzle ORM SQLite schema, client, and migrations
 - `packages/auth` — API-key generation, token hashing, and password primitives
 - `packages/schemas` — shared Zod input contracts
 - `packages/ui` — shared React UI primitives
@@ -23,16 +23,19 @@ pnpm install
 cp .env.example .env
 ```
 
-Create a local PostgreSQL database matching `DATABASE_URL`, then generate/apply the PostgreSQL migration:
+Create and migrate the SQLite database:
 
-```sh
-pnpm db:generate:pg
-pnpm --filter @mkconnect/database db:migrate:pg
-```
+~~~sh
+pnpm db:migrate
+~~~
 
-Set `WEB_ORIGIN` to the dashboard origin and `NEXT_PUBLIC_API_URL` to the API base URL. The API enables credentialed CORS only for `WEB_ORIGIN`. Start all development services with `pnpm dev`. The API defaults to port `4000`, the MCP gateway to `4100`, and the web app to its Next.js default. The worker requires the same `DATABASE_URL` and runs cleanup immediately on startup, then on `WORKER_CLEANUP_INTERVAL_MS` (minimum 60 seconds).
+The default database file is .data/mkconnect.sqlite. Set SQLITE_DATABASE_PATH to an absolute path for deployments; relative paths are resolved from the repository root. All services (API, MCP gateway, and worker) must point to the same persistent SQLite file. WAL mode, foreign keys, and a 5-second busy timeout are enabled by the shared client. Back up the database using SQLite's online backup mechanism or a quiesced copy of the database and its WAL state; do not copy only the main file while writers are active.
 
-SQLite is available through `createSqliteDatabase(filename)` from `@mkconnect/database`; generate/apply its migrations separately with `pnpm db:generate:sqlite` and `pnpm --filter @mkconnect/database db:migrate:sqlite`.
+Set WEB_ORIGIN to the dashboard origin and NEXT_PUBLIC_API_URL to the API base URL. The API enables credentialed CORS only for WEB_ORIGIN. Start all development services with pnpm dev. The API defaults to port 4000, the MCP gateway to 4100, and the web app to its Next.js default. The worker polls the durable SQLite job queue and schedules maintenance cleanup at WORKER_CLEANUP_INTERVAL_MS (minimum 60 seconds). Queue claims use SQLite BEGIN IMMEDIATE transactions, leases, idempotency keys, and bounded exponential retry delays.
+
+## Durable jobs
+
+The database package exports enqueueJob, claimJobs, heartbeatJob, completeJob, and failJob. Jobs are persisted with JSON payload/result fields, queue names, attempt limits, lease ownership, and availability timestamps. The worker claims batches with configurable concurrency, recovers expired leases, and retries failures with capped exponential backoff. Delivery is at-least-once, so handlers must be idempotent; long-running handlers must renew their leases. This is a single-host queue backed by a local persistent SQLite file, not a cross-host message broker. The initial worker handler is maintenance.cleanup; application-specific tool execution handlers will be added in the execution-engine phase. No public job-enqueue HTTP endpoint is exposed yet.
 
 ## API overview
 
